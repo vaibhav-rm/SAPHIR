@@ -199,7 +199,10 @@ class SaphSession {
         const ui = this.ui;
         ui.setMode("SAPHIR");
         ui.say("receptionist", "An AI caller! Switching to SAPHIR.", true);
-        await ui.speak("An AI caller! Switching to SAPHIR.");
+        // Reply first, speak after. Waiting on speechSynthesis stalled pairing
+        // for up to 9s on phones (and speech may never start without a
+        // gesture), which made the caller time out before the WELCOME.
+        ui.speak("An AI caller! Switching to SAPHIR.");
         const k1 = await this.sendRecv(
           { t: "WELCOME", f: "r", did: this.did, sel: "std" }, ["KEY1"]);
         // Nothing came back: let a HELLO retry start the pairing again instead

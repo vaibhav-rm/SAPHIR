@@ -79,18 +79,16 @@ const GG = {
     return ms;
   },
 
+  // Gate decoding with a flag instead of disconnecting the recorder graph.
+  // Disconnect/reconnect of a ScriptProcessor is unreliable on mobile Safari
+  // and Chrome for Android: after the first TX the node can stop firing for
+  // good, which leaves the receptionist permanently deaf. Keeping the graph
+  // connected and skipping work while muted costs one early return per block.
   setCapture(on) {
-    if (on === this.capturing) return;
     this.capturing = on;
     const dot = document.getElementById("micdot"), lab = document.getElementById("miclabel");
     if (dot) dot.className = "mdot " + (on ? "on" : "");
     if (lab) lab.textContent = on ? "mic live" : "mic off";
-    if (this.recorder) {
-      try {
-        if (on) { this.mediaStream.connect(this.recorder); this.recorder.connect(this.silence); }
-        else { this.mediaStream.disconnect(this.recorder); this.recorder.disconnect(this.silence); }
-      } catch (_) {}
-    }
   },
 
   async startMic() {
@@ -102,6 +100,9 @@ const GG = {
     this.silence.connect(this.ctx.destination); // ScriptProcessor needs a sink; muted
     const Rec = this.ctx.createScriptProcessor ? "createScriptProcessor" : "createJavaScriptNode";
     this.recorder = this.ctx[Rec](1024, 1, 1);
+    // Connect once, permanently: setCapture() only gates decoding.
+    this.mediaStream.connect(this.recorder);
+    this.recorder.connect(this.silence);
     const gg = this.gg, inst = this.inst, self = this;
     this.recorder.onaudioprocess = (e) => {
       if (!self.capturing) return;
@@ -136,6 +137,20 @@ const GG = {
     }
     return false;
   },
+  // RMS of the live mic signal (0..1). Lets the UI tell "the mic hears nothing"
+  // apart from "the mic hears sound that ggwave cannot decode".
+  micLevel() {
+    if (!this.micAn) return 0;
+    const buf = new Uint8Array(this.micAn.fftSize);
+    this.micAn.getByteTimeDomainData(buf);
+    let sum = 0;
+    for (let i = 0; i < buf.length; i++) {
+      const v = (buf[i] - 128) / 128;
+      sum += v * v;
+    }
+    return Math.sqrt(sum / buf.length);
+  },
+
   scope(canvas) {
     const g = canvas.getContext("2d");
     const mic = new Uint8Array(2048), tx = new Uint8Array(2048);

@@ -121,7 +121,16 @@ window.addEventListener("DOMContentLoaded", () => {
       await callerSess.startCall();
     } else {
       $("rolebadge").textContent = "you are the receptionist 🏨 — listening…";
-      UI.banner("Listening as receptionist — start the caller on the other device.");
+      UI.banner("Listening as receptionist — start the CALLER on the other device.");
+      const heardAt = UI.frames;
+      setTimeout(() => {
+        if (UI.frames !== heardAt) return;
+        const level = GG.micLevel();
+        UI.banner(level < 0.01
+          ? "Mic hears silence — check the mic is live (top right), raise the caller's volume, and make sure that page says 'you are the caller' (not 'both')."
+          : "Mic hears sound but no SAPHIR frame decoded — move the devices closer, mute background noise, and keep both volumes up. Tones retry automatically.");
+        $("sessline").textContent += ` · mic level ${level.toFixed(3)}`;
+      }, 20000);
     }
   };
   const sess = () => (role === "receptionist" ? recepSess : callerSess);
