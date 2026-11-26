@@ -76,8 +76,10 @@ PYTHONPATH=src python -m saphir.webdemo
   every frame is really FSK-modulated and really decoded from the mic
   (audible-**fastest** profile, ≤138B frames, Reed-Solomon on the wire).
   ggwave hands back F32 samples in an Int8Array byte view, so bursts are copied
-  out of the WASM heap and peak-normalized before playback; the mic already
-  delivers F32 samples, which `decode()` takes as-is. Fastest halves airtime vs
+  out of the WASM heap and peak-normalized to 0.9 before playback; the mic
+  already delivers F32 samples, which `decode()` takes as-is. Capture runs in
+  an **AudioWorklet** (ScriptProcessor fallback): a single dropped 1024-sample
+  block breaks a whole burst, and ScriptProcessor drops blocks on phones. Fastest halves airtime vs
   fast (4.7s not 8.8s for a full 133B burst, measured) and retry absorbs the
   robustness cost. Ultrasound was rejected: laptop speakers/mics roll off where
   it lives, so it would break the demo.

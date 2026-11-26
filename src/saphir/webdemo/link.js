@@ -44,7 +44,9 @@ const GG = {
   // its sample format is F32 (getDefaultParameters().sampleFormatOut), so the
   // bytes are raw float32 PCM, not 8-bit amplitudes. Copy them out of the heap
   // (it is reused by the next encode) and normalize the peak for playback.
-  pcmFromEncoded(bytes, peak = 0.5) {
+  // 0.9 rather than 0.5: phone speakers are quiet and the far device's mic
+  // needs the level, while there is nothing else on the bus to clip.
+  pcmFromEncoded(bytes, peak = 0.9) {
     const pcm = new Float32Array(bytes.buffer, bytes.byteOffset, bytes.byteLength / 4).slice();
     let max = 0;
     for (let i = 0; i < pcm.length; i++) max = Math.max(max, Math.abs(pcm[i]));
@@ -91,30 +93,81 @@ const GG = {
     if (lab) lab.textContent = on ? "mic live" : "mic off";
   },
 
+  // Decode one 1024-sample block of microphone input. Shared by the worklet
+  // and the ScriptProcessor fallback.
+  _decodeBlock(samples) {
+    if (!this.capturing) return null;
+    const res = this.gg.decode(this.inst, this.bytesForDecode(samples));
+    if (!res || !res.length) return null;
+    try {
+      const text = new TextDecoder("utf-8").decode(res);
+      if (this.onText) this.onText(text);
+      return text;
+    } catch (_) {
+      return null;
+    }
+  },
+
   async startMic() {
     const constraints = { audio: { echoCancellation: false, autoGainControl: false, noiseSuppression: false } };
     const stream = await navigator.mediaDevices.getUserMedia(constraints);
     this.mediaStream = this.ctx.createMediaStreamSource(stream);
     this.mediaStream.connect(this.micAn); // tap only — never routed to speakers
     this.silence = this.ctx.createGain(); this.silence.gain.value = 0;
-    this.silence.connect(this.ctx.destination); // ScriptProcessor needs a sink; muted
-    const Rec = this.ctx.createScriptProcessor ? "createScriptProcessor" : "createJavaScriptNode";
-    this.recorder = this.ctx[Rec](1024, 1, 1);
-    // Connect once, permanently: setCapture() only gates decoding.
-    this.mediaStream.connect(this.recorder);
-    this.recorder.connect(this.silence);
-    const gg = this.gg, inst = this.inst, self = this;
-    this.recorder.onaudioprocess = (e) => {
-      if (!self.capturing) return;
-      const res = gg.decode(inst, self.bytesForDecode(e.inputBuffer.getChannelData(0)));
-      if (res && res.length > 0) {
-        try {
-          const text = new TextDecoder("utf-8").decode(res);
-          if (self.onText) self.onText(text);
-        } catch (_) {}
+    this.silence.connect(this.ctx.destination); // worklet needs a sink; muted
+
+    // AudioWorklet over ScriptProcessor: a dropped block costs the whole burst
+    // (measured: skip 1 block in 8 and no protocol decodes), and ScriptProcessor
+    // runs on the main thread where phones drop blocks under UI/GC load.
+    if (this.ctx.audioWorklet && this.ctx.audioWorklet.addModule) {
+      try {
+        await this._startWorklet();
+        this.setCapture(true);
+        return;
+      } catch (e) {
+        this.log("AudioWorklet unavailable, falling back:", e && e.message);
       }
-    };
-    this.setCapture(true); // mic live; onaudioprocess now fires
+    }
+    this._startScriptProcessor();
+    this.setCapture(true);
+  },
+
+  async _startWorklet() {
+    const code = `
+class SaphirCapture extends AudioWorkletProcessor {
+  constructor() { super(); this.buf = new Float32Array(1024); this.n = 0; }
+  process(inputs) {
+    const ch = inputs[0] && inputs[0][0];
+    if (ch) {
+      for (let i = 0; i < ch.length; i++) {
+        this.buf[this.n++] = ch[i];
+        if (this.n === 1024) { this.port.postMessage(this.buf.slice()); this.n = 0; }
+      }
+    }
+    return true;
+  }
+}
+registerProcessor("saphir-capture", SaphirCapture);`;
+    const url = URL.createObjectURL(new Blob([code], { type: "application/javascript" }));
+    try {
+      await this.ctx.audioWorklet.addModule(url);
+    } finally {
+      URL.revokeObjectURL(url);
+    }
+    const node = new AudioWorkletNode(this.ctx, "saphir-capture");
+    node.port.onmessage = (e) => this._decodeBlock(e.data);
+    this.mediaStream.connect(node);
+    node.connect(this.silence);
+    this.recorder = node;
+  },
+
+  _startScriptProcessor() {
+    const Rec = this.ctx.createScriptProcessor ? "createScriptProcessor" : "createJavaScriptNode";
+    const node = this.ctx[Rec](1024, 1, 1);
+    this.mediaStream.connect(node);
+    node.connect(this.silence);
+    node.onaudioprocess = (e) => this._decodeBlock(e.inputBuffer.getChannelData(0));
+    this.recorder = node;
   },
 
   // Mic self-test: play a short probe and listen for our own decode.

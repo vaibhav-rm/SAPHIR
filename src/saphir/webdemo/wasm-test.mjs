@@ -75,7 +75,7 @@ for (const [name, text] of FRAMES) {
   assert(pcm.length === raw.byteLength / 4, `${name}: wrong sample count`);
   assert(secs > 1 && secs < 6, `${name}: implausible airtime ${secs.toFixed(2)}s`);
   assert(pcm.every(Number.isFinite), `${name}: non-finite samples`);
-  assert(Math.abs(peakOf(pcm) - 0.5) < 0.01, `${name}: burst is not peak-normalized`);
+  assert(Math.abs(peakOf(pcm) - 0.9) < 0.01, `${name}: burst is not peak-normalized`);
 
   // decode() takes F32 bytes too: the mic conversion must be byte-identical.
   const bytes = GG.bytesForDecode(pcm);
