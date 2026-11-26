@@ -20,8 +20,10 @@ from .agent import SaphirAgent
 from .backends import (BackendError, OllamaChatBackend, OpenAICompatBackend,
                        PromptedToolsBackend, ScriptedBackend)
 from .core import HarnessConfig, SaphirHarness
+from .mcp import McpServer, claude_desktop_config
+from .tools import ToolBridge
 from .transport import (DEFAULT_TIMEOUT, FileTransport, LoopbackTransport,
-                        TcpTransport, parse_hostport)
+                        TcpListenTransport, TcpTransport, parse_hostport)
 
 HANDLERS = {
     "hotel": lambda: ReceptionistAgent().handle_task,
@@ -146,6 +148,88 @@ def cmd_demo(args) -> int:
     return 0
 
 
+def _mcp_transport(args, side: str):
+    if args.listen:
+        if side != "serve":
+            raise SystemExit("--listen is only valid for serve")
+        host, port = parse_hostport(args.listen)
+        t = TcpListenTransport(host, port)
+        print(f"[mcp] listening on {host}:{t.port}", file=sys.stderr, flush=True)
+        return t
+    if args.connect:
+        if side != "agent":
+            raise SystemExit("--connect is only valid for agent")
+        host, port = parse_hostport(args.connect)
+        return TcpTransport.connect(host, port)
+    if args.file_dir:
+        return _file_transport(args)
+    raise SystemExit("choose a transport: --demo / --connect / --listen / --file-dir")
+
+
+def _demo_responder(agent: str, offers, audit: str | None, timeout: float):
+    """Loopback responder behind ``saphir mcp --demo`` so a client can try tools."""
+    ab, ba = LoopbackTransport.pair()
+    responder = SaphirHarness(HarnessConfig(
+        agent_id=agent, role="responder", offers=tuple(offers),
+        handler=_handler("hotel"), transport=ab,
+        audit_path=audit, timeout=timeout))
+
+    def run():
+        try:
+            responder.pair()
+            while True:
+                if responder.serve_one(timeout=None).get("closed"):
+                    break
+        except Exception as e:  # demo peer only logs; the MCP server stays up
+            print(f"[mcp] demo responder stopped: {type(e).__name__}: {e}",
+                  file=sys.stderr, flush=True)
+
+    threading.Thread(target=run, daemon=True).start()
+    return ba
+
+
+def cmd_mcp(args) -> int:
+    if args.print_config:
+        flags = ["mcp", "--demo"] if args.demo else [
+            "mcp", "--agent", args.agent, "--offers", args.offers,
+            *( ["--connect", args.connect] if args.connect else []),
+            *( ["--listen", args.listen] if args.listen else []),
+        ]
+        print(claude_desktop_config(flags))
+        return 0
+
+    offers = _offers(args.offers)
+    if args.demo:
+        transport = _demo_responder("hotel-bot", offers, args.audit, args.timeout)
+        role, need = "initiator", args.need
+    else:
+        role = "initiator" if args.connect or args.file_dir else "responder"
+        transport = _mcp_transport(args, "serve" if role == "responder" else "agent")
+        need = args.need
+
+    harness = SaphirHarness(HarnessConfig(
+        agent_id=args.agent,
+        role=role,
+        # Only a responder can execute intents; an initiator must not advertise them.
+        offers=offers if role == "responder" else (),
+        need=need,
+        ontology=args.ontology,
+        handler=_handler(args.handler) if role == "responder" else None,
+        audit_path=args.audit,
+        transport=transport,
+        did=args.did,
+        timeout=args.timeout,
+    ))
+    bridge = ToolBridge(harness, outbound_intents=(need,) if need else ())
+    try:
+        return McpServer(bridge).serve_forever()
+    finally:
+        try:
+            harness.close()
+        except Exception:
+            pass
+
+
 def cmd_serve(args) -> int:
     offers = _offers(args.offers)
     h = _make_harness(args, "responder", _transport(args, "serve"),
@@ -254,6 +338,19 @@ def build_parser() -> argparse.ArgumentParser:
     demo.add_argument("--audit", help="JSONL sidecar path")
     demo.add_argument("--timeout", type=float, default=DEFAULT_TIMEOUT)
     demo.set_defaults(func=cmd_demo)
+
+    mcp = sub.add_parser("mcp", help="Model Context Protocol tool server (stdio)")
+    _add_common(mcp)
+    _add_transport(mcp)
+    mcp.add_argument("--offers", default="hotel.check,hotel.book")
+    mcp.add_argument("--handler", default="hotel", choices=sorted(HANDLERS))
+    mcp.add_argument("--need", default="hotel.book",
+                     help="outbound intent advertised in HELLO")
+    mcp.add_argument("--demo", action="store_true",
+                     help="pair against an in-process hotel peer (no network)")
+    mcp.add_argument("--print-config", action="store_true",
+                     help="print the JSON block an MCP client expects, then exit")
+    mcp.set_defaults(func=cmd_mcp)
 
     serve = sub.add_parser("serve", help="service side of a SAPHIR link")
     _add_common(serve)

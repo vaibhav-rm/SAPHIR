@@ -18,6 +18,7 @@ import os
 import queue
 import socket
 import struct
+import threading
 import time
 import uuid
 from pathlib import Path
@@ -187,6 +188,75 @@ class TcpTransport(Transport):
             self.sock.close()
         except OSError:
             pass
+
+
+class TcpListenTransport(Transport):
+    """TCP listener that accepts in the background.
+
+    ``TcpTransport.listen`` blocks until a peer connects, which is fine for a
+    one-shot CLI but not for a long-lived server (MCP, service daemons) that
+    must answer requests before the peer exists. Here the accept happens on a
+    daemon thread and frames queue up until it lands.
+    """
+
+    name = "tcp-listen"
+
+    def __init__(self, host: str, port: int, backlog: int = 1):
+        self._srv = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        self._srv.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        self._srv.bind((host, port))
+        self._srv.listen(backlog)
+        self.host, self.port = self._srv.getsockname()[:2]
+        self._conn: TcpTransport | None = None
+        self._closed = False
+        self._thread = threading.Thread(target=self._accept, daemon=True)
+        self._thread.start()
+
+    def _accept(self) -> None:
+        try:
+            sock, _ = self._srv.accept()
+        except OSError:  # closed before anyone connected
+            return
+        finally:
+            self._srv.close()
+        self._conn = TcpTransport(sock)
+
+    def _wait_peer(self, timeout: float | None) -> bool:
+        deadline = None if timeout is None else time.monotonic() + timeout
+        while self._conn is None:
+            if self._closed:
+                return False
+            if deadline is not None and time.monotonic() >= deadline:
+                return False
+            time.sleep(0.02)
+        return True
+
+    @property
+    def connected(self) -> bool:
+        return self._conn is not None
+
+    def send(self, frame: bytes) -> None:
+        if not self._wait_peer(DEFAULT_TIMEOUT):
+            raise TransportError("no peer connected to the listener")
+        self._conn.send(frame)
+
+    def recv(self, timeout: float | None = DEFAULT_TIMEOUT) -> bytes | None:
+        deadline = None if timeout is None else time.monotonic() + timeout
+        while True:
+            if self._conn is not None:
+                remaining = None if deadline is None else max(0.0, deadline - time.monotonic())
+                return self._conn.recv(remaining)
+            if not self._wait_peer(None if deadline is None else max(0.0, deadline - time.monotonic())):
+                return None
+
+    def close(self) -> None:
+        self._closed = True
+        try:
+            self._srv.close()
+        except OSError:
+            pass
+        if self._conn is not None:
+            self._conn.close()
 
 
 def parse_hostport(value: str) -> tuple[str, int]:

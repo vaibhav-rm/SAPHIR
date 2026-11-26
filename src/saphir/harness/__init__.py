@@ -17,7 +17,8 @@ from .core import (HarnessConfig, HarnessError, HarnessTimeout, INITIATOR,
                    RESPONDER, ROLES, SaphirHarness)
 from .tools import MAX_SLOTS_JSON, ToolBridge
 from .transport import (DEFAULT_TIMEOUT, FileTransport, LoopbackTransport,
-                        TcpTransport, Transport, TransportError, parse_hostport)
+                        TcpListenTransport, TcpTransport, Transport,
+                        TransportError, parse_hostport)
 
 __all__ = [
     "SaphirHarness", "HarnessConfig", "HarnessError", "HarnessTimeout",
@@ -28,5 +29,5 @@ __all__ = [
     "OllamaChatBackend", "OpenAICompatBackend", "PromptedToolsBackend",
     "ScriptedBackend",
     "Transport", "TransportError", "LoopbackTransport", "FileTransport",
-    "TcpTransport", "parse_hostport", "DEFAULT_TIMEOUT",
+    "TcpTransport", "TcpListenTransport", "parse_hostport", "DEFAULT_TIMEOUT",
 ]
