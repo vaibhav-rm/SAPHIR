@@ -38,7 +38,7 @@ PYTHONPATH=src python evals/attacks.py
 Expected tail:
 
 ```text
-66 passed
+74 passed
 [PASS] replay: replay rejected (seq reused)
 [PASS] forgery: forgery rejected ()
 [PASS] downgrade: downgrade flagged: peer lacks saphir codec, staying in English
@@ -115,7 +115,19 @@ h.close()
 PY
 ```
 
-## 6. Put a local model behind it
+## 6. Expose it to an MCP client
+
+Any MCP-capable AI client can drive the same link. The `--demo` flag starts a
+loopback peer, so there is nothing else to run:
+
+```bash
+saphir mcp --demo           # JSON-RPC over stdio
+saphir mcp --print-config   # ready-to-paste client config
+```
+
+Tools, transports, and client setup: [MCP server](MCP.md).
+
+## 7. Put a local model behind it
 
 The model never touches keys or the wire. It sees six tools and gets JSON
 results back:

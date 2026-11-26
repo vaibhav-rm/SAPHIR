@@ -33,10 +33,12 @@ theme:
   features:
     - navigation.instant
     - navigation.instant.progress
+    - navigation.instant.prefetch
     - navigation.tracking
     - navigation.tabs
     - navigation.sections
     - navigation.indexes
+    - navigation.path
     - navigation.top
     - navigation.footer
     - toc.follow
@@ -46,6 +48,15 @@ theme:
     - content.code.select
     - content.tabs.link
     - content.action.edit
+
+extra:
+  social:
+    - icon: fontawesome/brands/github
+      link: https://github.com/vaibhav-rm/SAPHIR
+      name: SAPHIR on GitHub
+    - icon: fontawesome/solid/book
+      link: https://github.com/vaibhav-rm/SAPHIR/blob/main/paper/journal/main.pdf
+      name: Journal manuscript (PDF)
 
 extra_css:
   - stylesheets/extra.css
@@ -92,14 +103,17 @@ nav:
   - Get started:
       - Quickstart: quickstart.md
       - Demos: DEMO.md
+      - CLI reference: CLI.md
       - Reproducibility: REPRODUCIBILITY.md
   - Protocol:
       - Wire format: PROTOCOL.md
       - Architecture: ARCHITECTURE.md
       - Identity: IDENTITY.md
+  - Integrations:
+      - Local-AI harness: HARNESS.md
+      - MCP server: MCP.md
   - Security:
       - Evaluation & threat model: EVALUATION.md
-  - Local-AI harness: HARNESS.md
   - Project:
       - Status & roadmap: STATUS.md
       - FAQ: FAQ.md

@@ -11,7 +11,7 @@ Artifact: [github.com/vaibhav-rm/SAPHIR](https://github.com/vaibhav-rm/SAPHIR) (
 ## Commands (run from repo root)
 | Claim | Command |
 |---|---|
-| Unit tests (60) | `PYTHONPATH=src python -m pytest tests/ -q` |
+| Unit tests (74) | `PYTHONPATH=src python -m pytest tests/ -q` |
 | 3-act demo + audit log | `PYTHONPATH=src python demo/demo_cli.py` (writes `logs/demo.jsonl`) |
 | Cost/goodput bench | `PYTHONPATH=src python evals/bench.py` |
 | Attack matrix | `PYTHONPATH=src python evals/attacks.py` (exit nonzero on failure) |

@@ -22,3 +22,8 @@ jobs:
       - run: node src/saphir/webdemo/smoke-test.mjs
       - run: node src/saphir/webdemo/wasm-test.mjs
       - run: PYTHONPATH=src python evals/attacks.py
+      # The GitHub Pages site is a deliverable; --strict keeps links and nav honest.
+      - run: pip install -r requirements-docs.txt
+      - run: mkdocs build --strict
+        env:
+          NO_MKDOCS_2_WARNING: "1"

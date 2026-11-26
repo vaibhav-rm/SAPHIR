@@ -54,7 +54,24 @@ library has only two hard dependencies, `cbor2` and `cryptography`. Add
 ```bash
 saphir demo                                   # no model, no hardware
 saphir agent --backend ollama --help          # any local model
+saphir mcp --demo                             # MCP tool server on stdio
 ```
+
+## Install it into an AI
+
+Anything that speaks the [Model Context Protocol](https://modelcontextprotocol.io/)
+can use SAPHIR as a tool server — Claude Desktop, Cursor, Zed, or a custom
+host. Six tools (`saphir_status`, `saphir_pair`, `saphir_send_task`,
+`saphir_serve`, `saphir_audit`, `saphir_close`) appear in the client; the
+server owns the session, allow-list, and audit sidecar.
+
+```bash
+saphir mcp --print-config   # paste into the client's MCP config
+saphir mcp --demo           # no peer needed: loopback hotel agent in-process
+```
+
+Point it at a real peer with `--connect HOST:PORT` (toward `saphir serve`),
+`--listen HOST:PORT`, or `--file-dir`. Details: [`docs/MCP.md`](docs/MCP.md).
 
 ## Demo (start here)
 
@@ -189,8 +206,9 @@ src/saphir/
     tools.py      six model-facing tools (pair/send/serve/status/audit/close)
     backends.py   Ollama / OpenAI-compatible / prompt-only / scripted
     agent.py      bounded tool-calling loop
-    transport.py  loopback / shared-dir / TCP
-    cli.py        saphir demo|serve|agent
+    transport.py  loopback / shared-dir / TCP (+ background listener)
+    mcp.py        Model Context Protocol server over stdio
+    cli.py        saphir demo|serve|agent|mcp
   webdemo/      browser demo shipped with the package:
     server.py     saphir-web: HTTPS + QR launcher for laptop <-> phone
     *.js/html     real ggwave, WebCrypto, replay/forge attacks
@@ -198,7 +216,7 @@ demo/demo_cli.py   3-act demo (no audio HW required)
 evals/bench.py     goodput + cost comparison
 evals/attacks.py   replay / forgery / downgrade checks
 tests/             pytest suite
-docs/              PROTOCOL / ARCHITECTURE / EVALUATION / HARNESS / NOVELTY
+docs/              PROTOCOL / ARCHITECTURE / EVALUATION / HARNESS / MCP / NOVELTY
 ```
 
 ## Roadmap
@@ -220,6 +238,9 @@ docs/              PROTOCOL / ARCHITECTURE / EVALUATION / HARNESS / NOVELTY
   pair and exchange tasks through six tools, with capability allow-lists,
   size guards, and a JSONL audit sidecar (`docs/HARNESS.md`). Prior-art and
   reviewer-risk assessment in `docs/NOVELTY.md`.
+- [x] MCP server: `saphir mcp` exposes the same tools to any MCP-capable AI
+  client over stdio, with a `--demo` loopback peer and `--print-config`
+  (`docs/MCP.md`).
 - [ ] Future, genuinely open (need hardware / new research / you):
   real-room measurements, DID PKI (break demonstrated in `evals/mitm.py`),
   MLS groups, schema-driven capability dictionaries, sidecar selective

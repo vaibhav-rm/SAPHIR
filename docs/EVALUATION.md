@@ -3,7 +3,7 @@
 ## 1. Functionality (all passing)
 
 ```
-PYTHONPATH=src python -m pytest tests/ -q        # 66 passed
+PYTHONPATH=src python -m pytest tests/ -q        # 74 passed
 PYTHONPATH=src python evals/attacks.py
 # [PASS] replay: replay rejected (seq reused)
 # [PASS] forgery: forgery rejected (InvalidTag)

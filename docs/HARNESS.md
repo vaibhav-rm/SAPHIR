@@ -17,6 +17,11 @@ sidecar; the model only sees six tools.
      loopback · shared dir · TCP · (ggwave audio in src/saphir/webdemo)
 ```
 
+!!! tip "MCP clients"
+    Desktop AI clients that speak the Model Context Protocol do not need any of
+    the Python below: `saphir mcp` serves the same six tools over stdio. See
+    [MCP server](MCP.md).
+
 ## Install
 
 ```bash
@@ -198,7 +203,8 @@ deployment. Ephemeral DIDs (the default) always do a full handshake.
 
 - **Audio plumbing.** The harness is transport-agnostic. The real microphone
   path is `src/saphir/webdemo` (vendored ggwave WASM). Bridge a sound modem to
-  `Transport.send/recv` to use the harness over air.
+  `Transport.send/recv` to use the harness over air. The MCP server inherits the
+  same limitation: it exposes transports, not microphones.
 - **Identity/PKI.** DIDs are illustrative; `evals/mitm.py` demonstrates the
   impostor-responder gap. Do not treat the harness as authenticated identity.
 - **Multi-party sessions.** Two endpoints per session, matching protocol v0.1.

@@ -9,7 +9,7 @@ audited, not standardized, and not ready for production deployment.
 | Area | State | Evidence |
 |---|---|---|
 | Wire protocol | Complete v0.1 | [Wire format](PROTOCOL.md) |
-| Handshake + AEAD messaging | Complete | `src/saphir/session.py`, 66 tests |
+| Handshake + AEAD messaging | Complete | `src/saphir/session.py`, 74 tests |
 | Capability discovery | Complete (registry + bloom) | `src/saphir/caps.py`, `tests/test_caps.py` |
 | Session resumption | Complete, ticket-based | `src/saphir/resume.py`, `tests/test_resume.py` |
 | Admission guard | Complete (freshness + rate limit) | `src/saphir/guard.py` |
@@ -17,6 +17,7 @@ audited, not standardized, and not ready for production deployment.
 | Over-air ggwave path | Complete demo | `src/saphir/webdemo/`, `saphir-web` |
 | Installable package | Complete | `pip install -e .`, `saphir` CLI |
 | Local-AI harness | Complete | [Harness](HARNESS.md), 18 tests |
+| MCP server | Complete | [MCP](MCP.md), `saphir mcp`, 8 tests |
 | Evaluation harnesses | Complete (9) | [Evaluation](EVALUATION.md) |
 | Real-room measurements | **Open** | needs hardware and time |
 | PKI-backed identity | **Open** | break demonstrated in `evals/mitm.py` |
@@ -37,6 +38,7 @@ audited, not standardized, and not ready for production deployment.
 - [x] Impostor-responder break documented to pin the PKI gap
 - [x] CPU cost profiling (handshake 0.22 ms; seal/open tens of microseconds)
 - [x] Local-AI harness for Ollama, OpenAI-compatible, and prompt-only models
+- [x] Model Context Protocol server so desktop AI clients can install SAPHIR as tools
 
 ## Open work, honestly stated
 
