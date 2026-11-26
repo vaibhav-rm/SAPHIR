@@ -9,12 +9,13 @@ audited, not standardized, and not ready for production deployment.
 | Area | State | Evidence |
 |---|---|---|
 | Wire protocol | Complete v0.1 | [Wire format](PROTOCOL.md) |
-| Handshake + AEAD messaging | Complete | `src/saphir/session.py`, 60 tests |
+| Handshake + AEAD messaging | Complete | `src/saphir/session.py`, 66 tests |
 | Capability discovery | Complete (registry + bloom) | `src/saphir/caps.py`, `tests/test_caps.py` |
 | Session resumption | Complete, ticket-based | `src/saphir/resume.py`, `tests/test_resume.py` |
 | Admission guard | Complete (freshness + rate limit) | `src/saphir/guard.py` |
 | Reliability (ARQ) | Complete | `src/saphir/channel.py`, `evals/reliability.py` |
-| Over-air ggwave path | Complete demo | `demo/web/` |
+| Over-air ggwave path | Complete demo | `src/saphir/webdemo/`, `saphir-web` |
+| Installable package | Complete | `pip install -e .`, `saphir` CLI |
 | Local-AI harness | Complete | [Harness](HARNESS.md), 18 tests |
 | Evaluation harnesses | Complete (9) | [Evaluation](EVALUATION.md) |
 | Real-room measurements | **Open** | needs hardware and time |

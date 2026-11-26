@@ -14,13 +14,23 @@ sidecar; the model only sees six tools.
         │  SaphirHarness  session + allow-list + sidecar    │
         └───────────────────────┬──────────────────────────┘
              transport (bytes)  │
-     loopback · shared dir · TCP · (ggwave audio in demo/web)
+     loopback · shared dir · TCP · (ggwave audio in src/saphir/webdemo)
 ```
+
+## Install
+
+```bash
+pip install -e .          # core protocol + `saphir` command
+pip install -e '.[all]'   # + QR demo, ggwave codec, tests
+```
+
+Every command below is also available as `PYTHONPATH=src python -m saphir.harness
+<command>` from a checkout.
 
 ## Quickstart (no model, no hardware)
 
 ```bash
-PYTHONPATH=src python -m saphir.harness demo
+saphir demo
 ```
 
 Two in-process agents pair, exchange a `hotel.check` and a `hotel.book`
@@ -33,7 +43,7 @@ Start the service side (it advertises two intents and runs the deterministic
 hotel handler):
 
 ```bash
-PYTHONPATH=src python -m saphir.harness serve \
+saphir serve \
   --agent hotel-bot --offers hotel.check,hotel.book --handler hotel \
   --listen 127.0.0.1:9001 --timeout 30
 ```
@@ -41,7 +51,7 @@ PYTHONPATH=src python -m saphir.harness serve \
 Then point a local model at it. The harness speaks to Ollama natively:
 
 ```bash
-PYTHONPATH=src python -m saphir.harness agent \
+saphir agent \
   --agent caller-ai --need hotel.book \
   --goal "Book a double room for 2026-11-02, 2 nights, 2 guests" \
   --backend ollama --model qwen2.5:1.5b \
@@ -52,7 +62,7 @@ Or to any OpenAI-compatible server (llama.cpp `--api`, LM Studio, vLLM,
 LocalAI). `base_url` includes the version:
 
 ```bash
-PYTHONPATH=src python -m saphir.harness agent \
+saphir agent \
   --agent caller-ai --need hotel.book --goal "..." \
   --backend openai --base-url http://localhost:8080/v1 \
   --model qwen2.5-7b-instruct --connect 127.0.0.1:9001
@@ -187,7 +197,7 @@ deployment. Ephemeral DIDs (the default) always do a full handshake.
 ## What is deliberately not here
 
 - **Audio plumbing.** The harness is transport-agnostic. The real microphone
-  path is `demo/web` (vendored ggwave WASM). Bridge a sound modem to
+  path is `src/saphir/webdemo` (vendored ggwave WASM). Bridge a sound modem to
   `Transport.send/recv` to use the harness over air.
 - **Identity/PKI.** DIDs are illustrative; `evals/mitm.py` demonstrates the
   impostor-responder gap. Do not treat the harness as authenticated identity.

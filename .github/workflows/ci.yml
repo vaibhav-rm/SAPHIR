@@ -13,7 +13,12 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.11"
-      - run: pip install -r requirements.txt
-      - run: PYTHONPATH=src python -m pytest tests/ -q
-      - run: PYTHONPATH=src python -m saphir.harness demo
+      - run: pip install -e '.[dev,demo]'
+      - run: python -m pytest tests/ -q
+      - run: saphir demo
+      - run: saphir-web --help
+      # The browser demo is the two-device path: exercise its logic and the
+      # real WASM sample-format conversions, not just the Python package.
+      - run: node src/saphir/webdemo/smoke-test.mjs
+      - run: node src/saphir/webdemo/wasm-test.mjs
       - run: PYTHONPATH=src python evals/attacks.py

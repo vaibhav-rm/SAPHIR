@@ -42,6 +42,7 @@ class SaphSession {
     this.echoSent = new Set();   // our own TX heard back by our mic: ignore
     this.recent = new Map();     // raw text -> ms: mic re-decodes one burst N times
     this.welcomed = false;
+    this.busy = false;           // one handshake/exchange at a time
     this.waiters = [];           // {types, resolve} — response-driven retry
     this.directPeer = null;      // both-mode: peer session fed directly as mic backup
     this.directDelay = 1200;     // ms after TX before the direct copy is offered
@@ -189,18 +190,36 @@ class SaphSession {
   /* ---------- receptionist (responder, lockstep loop) ---------- */
   async _recepRecv(m, direct = false) {
     if (m.t === "HELLO") {
-      if (this.welcomed) return;
-      this.welcomed = true;
-      const ui = this.ui;
-      ui.setMode("SAPHIR");
-      ui.say("receptionist", "An AI caller! Switching to SAPHIR.", true);
-      await ui.speak("An AI caller! Switching to SAPHIR.");
-      await this._exchange(await this.sendRecv(
-        { t: "WELCOME", f: "r", did: this.did, sel: "std" }, ["KEY1"]));
+      if (this.busy) return;                     // already mid-handshake
+      this.busy = true;
+      try {
+        // A caller that reloaded starts over with a new ephemeral DID and keys.
+        if (this.established) this._resetSession();
+        this.welcomed = true;
+        const ui = this.ui;
+        ui.setMode("SAPHIR");
+        ui.say("receptionist", "An AI caller! Switching to SAPHIR.", true);
+        await ui.speak("An AI caller! Switching to SAPHIR.");
+        const k1 = await this.sendRecv(
+          { t: "WELCOME", f: "r", did: this.did, sel: "std" }, ["KEY1"]);
+        // Nothing came back: let a HELLO retry start the pairing again instead
+        // of wedging this side until the page is reloaded.
+        if (!k1) { this._resetSession(); return; }
+        await this._exchange(k1);
+      } finally {
+        this.busy = false;
+      }
     } else if (direct && m.t === "TASK") {
       // Attack simulation: run the REAL checks, never execute.
       await this._attackTask(m);
     }
+  }
+
+  _resetSession() {
+    this.dh = null; this.aes = null;
+    this.established = false; this.welcomed = false; this.done = false;
+    this.q = 0;
+    this.seen.clear(); this.opened.clear(); this.taskCache.clear();
   }
 
   async _attackTask(m) {
@@ -214,8 +233,12 @@ class SaphSession {
   async _exchange(m) {
     const ui = this.ui;
     if (!m || m.t === "DONE") {
-      if (m) ui.banner("✅ Exchange complete — audited on both sides.");
-      else ui.banner("📻 No reply heard — check speakers + mic volume, then Reset.");
+      if (m) {
+        ui.banner("✅ Exchange complete — audited on both sides.");
+        this._resetSession();          // ready for the next caller
+      } else {
+        ui.banner("📻 No reply heard — check speakers + mic volume, then Reset.");
+      }
       return;
     }
     if (m.t === "KEY1") {

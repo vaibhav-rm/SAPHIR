@@ -1,4 +1,4 @@
-"""Command line entry point: ``python -m saphir.harness <command>``.
+"""Command line entry point: ``saphir <command>`` (or ``python -m saphir.harness``).
 
 Commands
 --------
@@ -246,7 +246,7 @@ def _add_common(p):
 
 def build_parser() -> argparse.ArgumentParser:
     ap = argparse.ArgumentParser(
-        prog="python -m saphir.harness",
+        prog="saphir",
         description="Attach SAPHIR to a local AI agent.")
     sub = ap.add_subparsers(dest="command", required=True)
 

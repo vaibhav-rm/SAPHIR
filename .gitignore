@@ -10,3 +10,8 @@ logs/*.jsonl
 
 # MkDocs build output
 /site/
+
+# Packaging
+build/
+dist/
+*.egg-info/

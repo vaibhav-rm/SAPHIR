@@ -20,11 +20,12 @@ const GG = {
     params.sampleRateOut = ctx.sampleRate;
     this.inst = gg.init(params);
     this.gg = gg;
-    // FASTEST: ~2x shorter airtime than FAST (31s -> 17s on big frames) and a
-    // higher ceiling. Retry absorbs the robustness cost. Volume stays easy.
+    // FASTEST: ~2x shorter airtime than FAST (4.7s -> 8.8s for a full 133B
+    // burst, measured with this WASM build). Retry absorbs the robustness cost.
     this.protocol = gg.ProtocolId.GGWAVE_PROTOCOL_AUDIBLE_FASTEST;
     // TX bus with a tap for the wave canvas; mic gets its own tap (no feedback).
-    this.txBus = ctx.createGain(); this.txBus.gain.value = 0.35; // comfortable, still decodable
+    // Bursts are peak-normalized in pcmFromEncoded, so the bus stays at unity.
+    this.txBus = ctx.createGain(); this.txBus.gain.value = 1.0; // level set per burst
     this.txAn = ctx.createAnalyser(); this.txAn.fftSize = 2048;
     this.txBus.connect(this.txAn); this.txBus.connect(ctx.destination);
     this.micAn = ctx.createAnalyser(); this.micAn.fftSize = 2048;
@@ -39,17 +40,37 @@ const GG = {
     this._peerUntil = performance.now() + 1500;
   },
 
+  // ggwave returns the encoded burst as an Int8Array *view* of the WASM heap;
+  // its sample format is F32 (getDefaultParameters().sampleFormatOut), so the
+  // bytes are raw float32 PCM, not 8-bit amplitudes. Copy them out of the heap
+  // (it is reused by the next encode) and normalize the peak for playback.
+  pcmFromEncoded(bytes, peak = 0.5) {
+    const pcm = new Float32Array(bytes.buffer, bytes.byteOffset, bytes.byteLength / 4).slice();
+    let max = 0;
+    for (let i = 0; i < pcm.length; i++) max = Math.max(max, Math.abs(pcm[i]));
+    if (max > 0) for (let i = 0; i < pcm.length; i++) pcm[i] *= peak / max;
+    return pcm;
+  },
+
+  // Microphone samples are Float32, which is exactly what decode() expects
+  // (sampleFormatInp is F32 too): hand over the raw bytes, do not rescale.
+  bytesForDecode(samples) {
+    return new Int8Array(samples.buffer, samples.byteOffset, samples.byteLength);
+  },
+
   // Encode text -> real ggwave waveform -> play. Returns airtime ms.
-  async send(text, color) {
+  // listen=true keeps capture running so the probe can hear this device.
+  async send(text, color, listen = false) {
     if (!this.ready) throw new Error("ggwave not initialized (click Start first)");
     if (text.length > 138) throw new Error(`payload ${text.length}B exceeds 138B ggwave budget`);
-    this.setCapture(false);
+    this.setCapture(listen);
     const wav = this.gg.encode(this.inst, text, this.protocol, 10);
-    const buf = this.ctx.createBuffer(1, wav.length, this.ctx.sampleRate);
-    buf.getChannelData(0).set(wav);
+    const pcm = this.pcmFromEncoded(wav);
+    const buf = this.ctx.createBuffer(1, pcm.length, this.ctx.sampleRate);
+    buf.getChannelData(0).set(pcm);
     const src = this.ctx.createBufferSource();
     src.buffer = buf; src.connect(this.txBus);
-    const ms = (wav.length / this.ctx.sampleRate) * 1000;
+    const ms = (pcm.length / this.ctx.sampleRate) * 1000;
     if (color) this._txColor = color;
     this._txUntil = performance.now() + ms;
     src.start();
@@ -84,8 +105,7 @@ const GG = {
     const gg = this.gg, inst = this.inst, self = this;
     this.recorder.onaudioprocess = (e) => {
       if (!self.capturing) return;
-      const ch = new Float32Array(e.inputBuffer.getChannelData(0));
-      const res = gg.decode(inst, new Int8Array(ch.buffer));
+      const res = gg.decode(inst, self.bytesForDecode(e.inputBuffer.getChannelData(0)));
       if (res && res.length > 0) {
         try {
           const text = new TextDecoder("utf-8").decode(res);
@@ -103,11 +123,11 @@ const GG = {
     const text = JSON.stringify({ t: "PROBE", q: stamp });
     return new Promise(async (resolve) => {
       this._probe = { text, resolve };
-      try { await this.send(text); } catch (_) { this._probe = null; resolve(false); return; }
-      this.setCapture(true);
+      // Keep listening while the probe plays: the only way to hear ourselves.
+      try { await this.send(text, null, true); } catch (_) { this._probe = null; resolve(false); return; }
       setTimeout(() => {
         if (this._probe) { this._probe = null; resolve(false); }
-      }, 12000);
+      }, 6000);
     });
   },
   probeEat(text) {

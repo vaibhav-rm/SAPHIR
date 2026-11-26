@@ -1,5 +1,21 @@
 # SAPHIR Wire Spec v0.1 (MVP)
 
+## Reference implementation
+
+`src/saphir/` is the normative implementation of this spec; the browser demo
+mirrors its handshake, AEAD, and replay checks but uses demo-grade JSON framing.
+Install it as a library or as a CLI for AI models:
+
+```bash
+pip install -e .            # library + `saphir` harness command
+pip install -e '.[demo]'    # + `saphir-web` laptop <-> phone demo
+```
+
+Frame shapes and measured sizes below are regression-checked against the Python
+implementation (`tests/test_protocol.py`, `evals/ggwave_frames.py`).
+
+## Framing
+
 Transport: any ordered byte pipe. Reference acoustic mapping: 1 envelope ≈ 1
 ggwave audible transmission (all current frames fit the single-frame budget).
 

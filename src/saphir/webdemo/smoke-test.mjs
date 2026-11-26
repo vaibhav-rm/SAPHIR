@@ -1,8 +1,10 @@
-// Headless tests for the web demo. Run: node demo/web/smoke-test.mjs
+// Headless tests for the web demo. Run: node src/saphir/webdemo/smoke-test.mjs
 // Scenario A (air works): loopback delivery, real crypto, one injected TASK
 //   loss (retry must save it), then all four attacks.
+// Scenario C (re-pair): a reloaded caller pairs with the same receptionist and
+//   books again, instead of the phone staying deaf after one exchange.
 // Scenario B (mic deaf): delivery ONLY via the both-mode direct feed.
-// Both must complete with zero false blocks and exactly one booking.
+// All must complete with zero false blocks and the expected supply.
 import fs from "fs";
 import vm from "vm";
 import path from "path";
@@ -61,7 +63,7 @@ await vm.runInContext(`(async () => {
     assert(log.blocked.length === 0, tag + ": no false blocks: " + JSON.stringify(log.blocked));
     assert(recep.inventory.dbl.left === 2, tag + ": exactly one booking");
     console.log(tag + " OK (tx=" + txCount + ", maxFrame=" + maxLen + "B)");
-    return { caller, recep, log };
+    return { caller, recep, log, ui };
   }
 
   const a = await scenario(false, "air");
@@ -77,6 +79,30 @@ await vm.runInContext(`(async () => {
   await recep.forgeLast(); await nap(30);
   assert(log.blocked.length === 4, "recep forgery blocked");
   console.log("attacks OK");
+
+  // Scenario C: the first exchange left the receptionist reset; a new caller
+  // (fresh ephemeral keys, as after a page reload) must be able to pair again.
+  {
+    const caller2 = new SaphSession("caller", a.ui);
+    let tx = 0;
+    globalThis.GG = {
+      async send(text) {
+        tx++;
+        assert(text.length <= 138, "re-pair: frame over budget: " + text.length);
+        const m = JSON.parse(text);
+        (m.f === "c" ? a.recep : caller2).onAir(text);
+        await nap(2);
+      },
+      setCapture() {},
+    };
+    await caller2.startCall();
+    await nap(80);
+    assert(caller2.done, "re-pair: second caller completed");
+    assert(a.recep.inventory.dbl.left === 1,
+      "re-pair: expected two bookings total, left=" + a.recep.inventory.dbl.left);
+    assert(a.log.blocked.length === 4, "re-pair: no false blocks");
+    console.log("re-pair OK (tx=" + tx + ")");
+  }
 
   await scenario(true, "deaf-mic+direct");
   console.log("ALL SMOKE OK");

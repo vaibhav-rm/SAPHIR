@@ -18,23 +18,27 @@ default path.
 git clone https://github.com/vaibhav-rm/SAPHIR.git
 cd SAPHIR
 python -m venv .venv && source .venv/bin/activate
-pip install -r requirements.txt
+pip install -e '.[dev,demo]'
 ```
 
-The core install is small: `cbor2`, `cryptography`, `pytest`, and the optional
-`ggwave` codec. Everything below runs without `ggwave`.
+The core install is small: `cbor2` and `cryptography`. `[dev]` adds `pytest`,
+`[demo]` adds QR codes for the phone demo, and the optional `[acoustic]` extra
+adds the `ggwave` codec. Everything below runs without `ggwave`.
+
+This installs two console commands: `saphir` (the harness) and `saphir-web`
+(the browser demo). The `PYTHONPATH=src` form still works from a checkout.
 
 ## 2. Prove the install
 
 ```bash
-PYTHONPATH=src python -m pytest tests/ -q
+python -m pytest tests/ -q
 PYTHONPATH=src python evals/attacks.py
 ```
 
 Expected tail:
 
 ```text
-60 passed
+66 passed
 [PASS] replay: replay rejected (seq reused)
 [PASS] forgery: forgery rejected ()
 [PASS] downgrade: downgrade flagged: peer lacks saphir codec, staying in English
@@ -69,19 +73,19 @@ This is the real thing: vendored official ggwave WASM, microphone capture,
 FSK tones, and a working replay/forge attack panel.
 
 ```bash
-cd demo/web
-python3 -m http.server 8080
+saphir-web          # HTTPS on the LAN: URLs + QR codes for a phone
 ```
 
-Open `http://localhost:8080/?role=caller` on one device and
-`http://localhost:8080/?role=receptionist` on another. Both need microphone
-permission. On a single device, `?role=both` loops audio through the speaker
-and microphone.
+Open the caller URL on a laptop and scan the receptionist QR with a phone.
+Both need microphone permission and the same Wi-Fi network; the phone accepts a
+throwaway certificate once. On a single device, `?role=both` loops audio through
+the speaker and microphone. `--http` is available for localhost-only use, and
+`--cert/--key` accepts a trusted certificate such as one from `mkcert`.
 
 Headless logic check (no mic needed):
 
 ```bash
-node demo/web/smoke-test.mjs
+node src/saphir/webdemo/smoke-test.mjs
 ```
 
 ## 5. Pair two processes
@@ -91,7 +95,7 @@ involved:
 
 ```bash
 # terminal 1 — advertises capabilities, runs the hotel handler
-PYTHONPATH=src python -m saphir.harness serve \
+saphir serve \
   --agent hotel-bot --offers hotel.check,hotel.book \
   --handler hotel --listen 127.0.0.1:9001
 
@@ -117,7 +121,7 @@ The model never touches keys or the wire. It sees six tools and gets JSON
 results back:
 
 ```bash
-PYTHONPATH=src python -m saphir.harness agent \
+saphir agent \
   --agent caller-ai --need hotel.book \
   --goal "Book a double room for 2026-11-02, 2 nights, 2 guests" \
   --backend ollama --model qwen2.5:1.5b \
@@ -158,11 +162,15 @@ KEY1/KEY2 using a resumption ticket.
 - [FAQ](FAQ.md) — the questions reviewers ask first
 
 !!! tip "Troubleshooting"
-    - `ModuleNotFoundError: saphir` — commands assume `PYTHONPATH=src` from the
-      repo root.
+    - `ModuleNotFoundError: saphir` — install the package (`pip install -e .`)
+      or run from the repo root with `PYTHONPATH=src`.
     - `timeout waiting for a frame` — the peer is not running, or one side is
       on the wrong transport/role.
     - `cannot reach http://localhost:11434` — Ollama is not running.
     - `HTTP 404` from a local model server — the base URL needs `/v1`.
     - No microphone in the web demo — use `localhost` or HTTPS; LAN IPs are not
       secure contexts.
+    - Phone cannot reach the demo on WSL — WSL2 NAT hides the distro behind a
+      `172.x` address. `saphir-web` advertises the Windows LAN address; create
+      the port forward once with `saphir-web --wsl-forward` (one UAC prompt).
+      Re-run it after a WSL restart, or enable WSL mirrored networking.

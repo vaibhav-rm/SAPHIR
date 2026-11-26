@@ -8,7 +8,8 @@ envelopes (already ``u32 length || CBOR``) and preserve order. Three ship here:
   processes, no ports, no audio hardware).
 - ``TcpTransport``: raw frames over a TCP stream (two machines on a LAN).
 
-The acoustic path lives in ``demo/web`` (ggwave WASM); anything that can hand
+The acoustic path lives in ``saphir.webdemo`` (ggwave WASM, ``saphir-web``);
+anything that can hand
 you bytes can implement this interface and be used by the harness.
 """
 from __future__ import annotations

@@ -1,0 +1,55 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "saphir"
+version = "0.1.0"
+description = "Secure Acoustic Pairing for Heterogeneous Inter-agent Rendezvous — an authenticated, auditable agent-to-agent protocol"
+readme = "README.md"
+requires-python = ">=3.11"
+license = { text = "MIT" }
+authors = [{ name = "Vaibhav Rathod" }]
+keywords = ["agents", "protocol", "ggwave", "acoustic", "agent-to-agent", "llm"]
+classifiers = [
+  "Development Status :: 3 - Alpha",
+  "Intended Audience :: Developers",
+  "Intended Audience :: Science/Research",
+  "License :: OSI Approved :: MIT License",
+  "Programming Language :: Python :: 3",
+  "Programming Language :: Python :: 3.11",
+  "Programming Language :: Python :: 3.12",
+  "Programming Language :: Python :: 3.13",
+  "Topic :: Scientific/Engineering :: Artificial Intelligence",
+  "Topic :: Security :: Cryptography",
+]
+dependencies = [
+  "cbor2>=5.0",
+  "cryptography>=42.0",
+]
+
+[project.optional-dependencies]
+# QR codes for the laptop <-> phone demo (falls back to plain URLs without it).
+demo = ["qrcode>=7.4"]
+# Real over-air FSK codec in Python (C++ extension, needs a compiler).
+acoustic = ["ggwave>=0.4.0"]
+dev = ["pytest>=8.0"]
+all = ["qrcode>=7.4", "ggwave>=0.4.0", "pytest>=8.0"]
+
+[project.urls]
+Homepage = "https://vaibhav-rm.github.io/SAPHIR/"
+Repository = "https://github.com/vaibhav-rm/SAPHIR"
+
+[project.scripts]
+saphir = "saphir.harness.cli:main"
+saphir-web = "saphir.webdemo.server:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.setuptools.package-data]
+"saphir.webdemo" = ["*.html", "*.css", "*.js", "*.mjs", "vendor/*", "README.md"]
+
+[tool.pytest.ini_options]
+pythonpath = ["src"]
+testpaths = ["tests"]

@@ -102,10 +102,9 @@ async function boot() {
   UI.sessionLine("mic self-test… playing a probe tone");
   const heard = await GG.probe();
   UI.sessionLine(heard
-    ? "mic hears this device ✓ — pure over-air from here"
-    : "mic can't hear itself — check volume/permission" +
-      (role === "both" ? " · direct feed backing up" : " · replies may stall"));
-  UI.sessionLine("ggwave ready · audible fast · mic live — press Start");
+    ? "ggwave audible-fast ready · mic hears this device ✓ — press Start"
+    : "ggwave ready · self-test inconclusive (speaker→mic muted?) — press Start" +
+      (role === "both" ? " · direct feed backs it up" : " · retries cover it"));
 }
 
 window.addEventListener("DOMContentLoaded", () => {

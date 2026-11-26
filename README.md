@@ -37,27 +37,53 @@ Caller (AI) ──English──▶ Receptionist (AI)     [Act 1: wasteful STT→
 MCP/A2A/InterSAGE all assume IP + HTTPS. SAPHIR covers the gap they leave:
 **voice-only calls, PSTN-constrained trunks, offline / air-gapped rooms, noisy speakers.**
 
+## Install
+
+```bash
+git clone https://github.com/vaibhav-rm/SAPHIR.git
+cd SAPHIR
+python -m venv .venv && source .venv/bin/activate
+pip install -e '.[demo]'    # core protocol + QR codes for the phone demo
+```
+
+That installs the `saphir` protocol package and two commands: `saphir` (attach
+the protocol to an AI model) and `saphir-web` (the laptop ↔ phone demo). The
+library has only two hard dependencies, `cbor2` and `cryptography`. Add
+`[acoustic]` for the real Python ggwave codec and `[dev]` for tests.
+
+```bash
+saphir demo                                   # no model, no hardware
+saphir agent --backend ollama --help          # any local model
+```
+
 ## Demo (start here)
 
-**Web demo — real ggwave.** Two agents, spoken English, then genuine FSK tone
-bursts (official ggwave WASM, decoded live from the mic) carrying ECDH +
+**Laptop ↔ phone — real ggwave.** Two agents, spoken English, then genuine FSK
+tone bursts (official ggwave WASM, decoded live from the mic) carrying ECDH +
 AES-GCM-encrypted tasks, with replay/forge attack buttons that really fail:
 
 ```bash
-cd demo/web
-python3 -m http.server 8080
-# open http://localhost:8080              (role picker)
-# two devices: ?role=caller + ?role=receptionist
+saphir-web                 # prints HTTPS URLs + QR codes for the phone
 ```
 
-Needs mic permission + localhost/HTTPS. Headless logic test:
-`node demo/web/smoke-test.mjs`. Details: `demo/web/README.md`.
+Open the **caller** URL on the laptop, scan the **receptionist** QR with the
+phone. Both devices on the same Wi-Fi; accept the one-time certificate warning
+on the phone and allow the mic. `saphir-web` generates a throwaway certificate
+because phone browsers only allow microphones on HTTPS (or localhost).
+
+On **WSL**, the launcher advertises the Windows host's LAN address and can
+create the required port forward with `saphir-web --wsl-forward` (one UAC
+prompt).
+
+Headless checks: `node src/saphir/webdemo/smoke-test.mjs` (protocol logic) and
+`node src/saphir/webdemo/wasm-test.mjs` (real WASM encode + sample-format
+conversions). Details: [`src/saphir/webdemo/README.md`](src/saphir/webdemo/README.md).
 
 **CLI demo** (same 3 acts, terminal, no audio hardware):
 
 ```bash
-pip install -r requirements.txt
-PYTHONPATH=src python demo/demo_cli.py
+saphir demo
+# or from a checkout: PYTHONPATH=src python demo/demo_cli.py
 ```
 
 **AI dialogue** — two real local models (Ollama `qwen2.5:1.5b`) hold the English
@@ -72,17 +98,20 @@ LM Studio, vLLM, or a prompt-only model). The model sees six tools; the harness
 owns the session, capability allow-list, and audit sidecar:
 
 ```bash
-PYTHONPATH=src python -m saphir.harness demo          # no model, no hardware
+saphir demo          # no model, no hardware
 
 # terminal 1: service side
-PYTHONPATH=src python -m saphir.harness serve --agent hotel-bot \
+saphir serve --agent hotel-bot \
   --offers hotel.check,hotel.book --handler hotel --listen 127.0.0.1:9001
 
 # terminal 2: a local model books over SAPHIR
-PYTHONPATH=src python -m saphir.harness agent --agent caller-ai \
+saphir agent --agent caller-ai \
   --need hotel.book --goal "Book a double room for 2026-11-02" \
   --backend ollama --model qwen2.5:1.5b --connect 127.0.0.1:9001
 ```
+
+Any OpenAI-compatible server (llama.cpp, LM Studio, vLLM, LocalAI) works the
+same way with `--backend openai --base-url http://HOST:PORT/v1`.
 
 Details, integration APIs, and guardrails: [`docs/HARNESS.md`](docs/HARNESS.md).
 Novelty/prior-art assessment: [`docs/NOVELTY.md`](docs/NOVELTY.md).
@@ -161,7 +190,10 @@ src/saphir/
     backends.py   Ollama / OpenAI-compatible / prompt-only / scripted
     agent.py      bounded tool-calling loop
     transport.py  loopback / shared-dir / TCP
-    cli.py        python -m saphir.harness demo|serve|agent
+    cli.py        saphir demo|serve|agent
+  webdemo/      browser demo shipped with the package:
+    server.py     saphir-web: HTTPS + QR launcher for laptop <-> phone
+    *.js/html     real ggwave, WebCrypto, replay/forge attacks
 demo/demo_cli.py   3-act demo (no audio HW required)
 evals/bench.py     goodput + cost comparison
 evals/attacks.py   replay / forgery / downgrade checks
@@ -174,7 +206,7 @@ docs/              PROTOCOL / ARCHITECTURE / EVALUATION / HARNESS / NOVELTY
 - [x] Weeks 1–2: baseline (ggwave framing + booking task + metrics)
 - [x] Weeks 3–4: handshake + crypto + audit + CLI demo
 - [x] Weeks 5–6: browser demo + lossy-channel sweeps — done and exceeded:
-  real-ggwave two-device demo (`demo/web/`), raw/ARQ/burst-profile sweeps
+  real-ggwave two-device demo (`src/saphir/webdemo/`), raw/ARQ/burst-profile sweeps
   (`robustness.py`, `reliability.py`, `codec_profiles.py`). No WebRTC needed
   (data rides sound); spectrogram simplified to a live wave + audit log.
 - [x] Weeks 7–8: paper — pivoted per author constraint (no travel) from
