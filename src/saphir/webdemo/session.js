@@ -180,6 +180,9 @@ class SaphSession {
     this._resetExchange();
     ui.say("caller", "Hi, I'd like to book a double room for November 2nd, 2 nights, 2 guests.", true);
     await ui.speak("Hi, I'd like to book a double room for November 2nd, 2 nights, 2 guests.");
+    // Wait for the other side (receptionist) to respond before caller reacts.
+    ui.banner("Waiting for receptionist response…");
+    await new Promise(r => setTimeout(r, 1400));
     ui.say("receptionist", "Let me check… yes, double rooms available at $120 per night.", true);
     await ui.speak("Let me check. Yes, double rooms are available at 120 dollars per night.");
     ui.say("caller", "Wait — you're AI? Let's switch to SAPHIR.", true);
