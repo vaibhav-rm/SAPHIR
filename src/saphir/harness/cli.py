@@ -75,6 +75,8 @@ def _make_harness(args, role: str, transport, offers=(), need=None) -> SaphirHar
         transport=transport,
         did=args.did,
         timeout=args.timeout,
+        identity_path=getattr(args, "identity", None),
+        trust_path=getattr(args, "trust", None),
     )
     return SaphirHarness(cfg)
 
@@ -219,6 +221,8 @@ def cmd_mcp(args) -> int:
         transport=transport,
         did=args.did,
         timeout=args.timeout,
+        identity_path=args.identity,
+        trust_path=args.trust,
     ))
     bridge = ToolBridge(harness, outbound_intents=(need,) if need else ())
     try:
@@ -307,7 +311,7 @@ def cmd_agent(args) -> int:
 def _ns(**kw):
     base = dict(agent="saphir-agent", handler=None, offers="", need=None,
                 ontology="saphir-hotel-v1", audit=None, did=None,
-                timeout=DEFAULT_TIMEOUT)
+                timeout=DEFAULT_TIMEOUT, identity=None, trust=None)
     base.update(kw)
     return argparse.Namespace(**base)
 
@@ -325,6 +329,11 @@ def _add_common(p):
     p.add_argument("--ontology", default="saphir-hotel-v1")
     p.add_argument("--audit", help="JSONL sidecar path")
     p.add_argument("--did", help="stable DID (enables resumption across runs)")
+    p.add_argument("--identity", metavar="PATH",
+                   help="static identity key file (created if missing); "
+                        "enables authenticated handshakes + SAS")
+    p.add_argument("--trust", metavar="PATH",
+                   help="TOFU trust-pin file (JSON); rejects changed peer keys")
     p.add_argument("--timeout", type=float, default=DEFAULT_TIMEOUT)
 
 

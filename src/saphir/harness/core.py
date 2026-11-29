@@ -11,6 +11,7 @@ from typing import Callable
 
 from ..audit import AuditLog
 from ..guard import HandshakeGuard
+from ..identity import Identity, TrustStore
 from ..protocol import MsgType, decode_envelope, encode_envelope
 from ..resume import TicketStore
 from ..session import HandshakeError, SaphirSession, SessionState
@@ -49,6 +50,12 @@ class HarnessConfig:
     max_skew_s: float | None = 300
     guard: HandshakeGuard | None = None
     timeout: float = DEFAULT_TIMEOUT
+    # Peer authentication (TOFU + SAS). Opt-in: without an identity key the
+    # link stays legacy-compatible but unauthenticated, and says so.
+    identity_path: str | None = None
+    trust_path: str | None = None
+    identity: Identity | None = None
+    trust: TrustStore | None = None
 
     def __post_init__(self):
         if self.role not in ROLES:
@@ -70,6 +77,10 @@ class SaphirHarness:
         self._peer_did: str | None = None
         self._session: SaphirSession | None = None
         self._last_in = None
+        if config.identity is None and config.identity_path:
+            config.identity = Identity.load_or_create(config.identity_path)
+        if config.trust is None and config.trust_path:
+            config.trust = TrustStore(config.trust_path)
         self._new_session()
 
     # ---- session plumbing ----
@@ -82,6 +93,8 @@ class SaphirHarness:
             store=self.store,
             max_skew_s=self.cfg.max_skew_s,
             guard=self.cfg.guard,
+            identity=self.cfg.identity,
+            trust=self.cfg.trust,
         )
 
     @property
@@ -287,7 +300,15 @@ class SaphirHarness:
             "bytes_received": self.bytes_received,
             "audit_path": self.cfg.audit_path,
             "transport": self.transport.name,
+            "security": self._session.security_summary(),
+            "local_identity": (self.cfg.identity.fingerprint()
+                               if self.cfg.identity is not None else None),
         }
+
+    def confirm_peer(self) -> dict:
+        """Human confirmed the SAS: upgrade the TOFU pin to verified."""
+        self._session.mark_peer_verified()
+        return self._session.security_summary()
 
     def audit_tail(self, limit: int = 20) -> list:
         if self.audit is None:

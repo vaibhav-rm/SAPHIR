@@ -3,6 +3,8 @@ import socket
 import sys
 import threading
 import time
+
+import pytest
 from http.server import BaseHTTPRequestHandler, HTTPServer
 
 sys.path.insert(0, "src")
@@ -11,6 +13,7 @@ from saphir.harness import (FileTransport, HarnessConfig, LoopbackTransport,
                             PromptedToolsBackend, ScriptedBackend, SaphirAgent,
                             SaphirHarness, TcpTransport, ToolBridge)
 from saphir.agents import ReceptionistAgent
+from saphir.identity import Identity, IdentityMismatch, TrustStore
 
 
 def make_pair(handler=None, offers=("hotel.check", "hotel.book"), need="hotel.book",
@@ -298,6 +301,52 @@ def test_file_transport(tmp_path):
     b.send(b"two")
     assert a.recv(timeout=2) == b"two"
     assert a.recv(timeout=0.05) is None
+
+
+def test_harness_authenticated_pairing_exposes_sas_without_secrets():
+    ab, ba = LoopbackTransport.pair()
+    caller = SaphirHarness(HarnessConfig(
+        "caller", role="initiator", transport=ab, timeout=2.0,
+        identity=Identity.generate()))
+    server = SaphirHarness(HarnessConfig(
+        "server", role="responder", transport=ba, timeout=2.0,
+        offers=("hotel.check", "hotel.book"),
+        handler=ReceptionistAgent().handle_task, identity=Identity.generate()))
+    t, box = in_thread(server.pair)
+    caller.pair()
+    t.join(timeout=5)
+    assert "error" not in box, box
+
+    cs, ss = caller.status()["security"], server.status()["security"]
+    assert cs["authenticated"] and ss["authenticated"]
+    assert cs["sas"] == ss["sas"] and len(cs["sas"]) == 6
+    assert cs["peer_fingerprint"] == server.status()["local_identity"]
+    # Status is for displays/logs: no private key material may appear.
+    assert caller.cfg.identity.private_bytes().hex() not in json.dumps(caller.status())
+
+    assert caller.confirm_peer()["identity_status"] == "verified"
+
+
+def test_harness_rejects_pinned_identity_change():
+    real = Identity.generate()
+    trust = TrustStore()
+    trust.pin("hotel-bot", real.public_bytes, verified=True)
+
+    ab, ba = LoopbackTransport.pair()
+    caller = SaphirHarness(HarnessConfig(
+        "caller", role="initiator", transport=ab, timeout=2.0,
+        identity=Identity.generate(), trust=trust))
+    impostor = SaphirHarness(HarnessConfig(
+        "hotel-bot", role="responder", transport=ba, timeout=2.0,
+        offers=("hotel.check",), handler=lambda task: {"ok": True},
+        identity=Identity.generate()))
+    t, _ = in_thread(impostor.pair)
+    try:
+        with pytest.raises(IdentityMismatch):
+            caller.pair()
+        assert caller.status()["paired"] is False
+    finally:
+        t.join(timeout=5)
 
 
 def test_resumption_is_abbreviated(tmp_path):

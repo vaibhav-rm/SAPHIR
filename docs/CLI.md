@@ -48,6 +48,8 @@ inbound TASK, and replies with an encrypted RESULT.
 | `--inbox NAME` / `--peer-inbox NAME` | — | Inbox subdirectories for `--file-dir` |
 | `--audit PATH` | off | JSONL sidecar |
 | `--did DID` | ephemeral | Stable DID; enables resumption |
+| `--identity PATH` | off | Static X25519 key (created if missing); enables authenticated handshakes + SAS |
+| `--trust PATH` | off | TOFU pin file; a changed peer key aborts the handshake |
 | `--timeout SEC` | `10` | Frame timeout |
 | `--count N` | `0` (until closed) | Stop after N tasks |
 
@@ -67,7 +69,11 @@ The initiator side, driven by a local model through six tools.
 | `--max-steps N` | `8` | Bound on tool-calling turns |
 | `--connect HOST:PORT` | — | Peer service side |
 | `--file-dir DIR` + inboxes | — | Shared-directory transport |
-| `--agent ID`, `--audit`, `--did`, `--timeout` | as above | Shared options |
+| `--agent ID`, `--audit`, `--did`, `--identity`, `--trust`, `--timeout` | as above | Shared options |
+
+Both sides must pass `--identity` to get an authenticated session; an
+authenticated side refuses to downgrade to a peer without one. See
+[Identity](IDENTITY.md).
 
 Exit code is `1` if any tool call failed, `2` if the transport or backend could
 not start.
