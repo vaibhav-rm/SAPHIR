@@ -42,9 +42,20 @@ def ticket_from_shared(shared: bytes) -> tuple[bytes, bytes]:
     return psk, ticket_id(psk)
 
 
-def resumed_keys(psk: bytes, cr: bytes, sr: bytes) -> SessionKeys:
-    from cryptography.hazmat.primitives.ciphers.aead import ChaCha20Poly1305
-    key = hkdf(psk, b"resumed-keys:" + bytes(cr) + bytes(sr))
+def resumed_keys(psk: bytes, cr: bytes, sr: bytes,
+                 transcript: bytes | None = None) -> SessionKeys:
+    """Traffic keys for a resumed visit.
+
+    ``transcript`` is the hash of both handshake payloads. Including it binds
+    the resumed session to the exact DIDs/identity keys/nonces that were
+    exchanged, so an attacker who replays a captured ticket with its own
+    identity derives a different key and the AEAD open fails. Both peers
+    compute the same transcript, so keys still agree.
+    """
+    info = b"resumed-keys:" + bytes(cr) + bytes(sr)
+    if transcript is not None:
+        info += b":" + bytes(transcript)
+    key = hkdf(psk, info)
     return SessionKeys(key=key)
 
 
@@ -52,6 +63,8 @@ def resumed_keys(psk: bytes, cr: bytes, sr: bytes) -> SessionKeys:
 class Ticket:
     psk: bytes
     peer_did: str
+    # Static X25519 key the PSK was minted with (None for legacy peers).
+    peer_idpub: bytes | None = None
     created: float = field(default_factory=time.time)
     uses: int = 0
 
@@ -62,8 +75,10 @@ class TicketStore:
         self.max_uses = max_uses
         self._t: dict[str, Ticket] = {}
 
-    def put(self, peer_did: str, psk: bytes):
-        self._t[peer_did] = Ticket(psk=psk, peer_did=peer_did)
+    def put(self, peer_did: str, psk: bytes, peer_idpub: bytes | None = None):
+        self._t[peer_did] = Ticket(psk=psk, peer_did=peer_did,
+                                   peer_idpub=(bytes(peer_idpub)
+                                               if peer_idpub is not None else None))
 
     def get(self, peer_did: str) -> Ticket | None:
         t = self._t.get(peer_did)

@@ -20,7 +20,8 @@ audited, not standardized, and not ready for production deployment.
 | MCP server | Complete | [MCP](MCP.md), `saphir mcp`, 8 tests |
 | Evaluation harnesses | Complete (9) | [Evaluation](EVALUATION.md) |
 | Real-room measurements | **Open** | needs hardware and time |
-| PKI-backed identity | **Open** | break demonstrated in `evals/mitm.py` |
+| Peer authentication | Complete (TOFU + SAS) | [Identity](IDENTITY.md), `src/saphir/identity.py` |
+| PKI-backed identity / revocation | **Open** | TOFU pins are not a certificate authority |
 | Group sessions (MLS) | **Open** | design work |
 | Schema-driven capability dictionaries | **Open** | research question |
 | Third-party security audit | **Open** | external |
@@ -35,7 +36,9 @@ audited, not standardized, and not ready for production deployment.
 - [x] Session resumption with tickets, expiry, and implicit verification
 - [x] Admission guard: HELLO freshness window and per-sender rate limiting
 - [x] Negative result documented: single-shot decoder fragility
-- [x] Impostor-responder break documented to pin the PKI gap
+- [x] Impostor-responder break documented, then closed with TOFU + SAS
+      (static X25519 identity, triple-DH, transcript-bound keys, identity-bound
+      resumption; `tests/test_identity.py`)
 - [x] CPU cost profiling (handshake 0.22 ms; seal/open tens of microseconds)
 - [x] Local-AI harness for Ollama, OpenAI-compatible, and prompt-only models
 - [x] Model Context Protocol server so desktop AI clients can install SAPHIR as tools
@@ -47,9 +50,10 @@ research, or an author action:
 
 1. **Real-room acoustics.** Distance, speaker/mic quality, reverberation,
    Opus/PSTN transcoding. The current sweeps are byte-level models.
-2. **Identity.** Ephemeral DIDs are pairing handles, not identity. The
-   impostor-responder attack succeeds against the current design; fixing it
-   needs PKI or a TOFU + short-authentication-string flow.
+2. **Identity.** The unauthenticated handshake's impostor-responder attack is
+   fixed for opt-in sessions (`identity=`, TOFU + SAS, downgrade rejection).
+   What remains is trust infrastructure: PKI/verifiable credentials, signed key
+   rotation and revocation, and SAS in the browser demo.
 3. **Groups.** v0.1 is two-party. MLS-style group keys are future work.
 4. **Scalable ontologies.** Intent dictionaries are demo-scale; schema-driven
    negotiation is a research question, not an implementation detail.
