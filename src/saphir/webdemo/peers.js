@@ -7,7 +7,9 @@
  * exchange while the real remote receptionist never joined.
  *
  * The only place both sessions coexist is the explicitly-labelled loopback
- * mode (?role=both), where directPeer is a deliberate test shortcut.
+ * mode (?role=both), and even there the two sessions talk only through the
+ * real speaker→microphone path. There is no in-process peer feed: a shortcut
+ * like that let a caller "complete" while the remote device never joined.
  */
 "use strict";
 
@@ -17,10 +19,6 @@ function buildPeerSet(role, ui) {
   const set = { role, caller: null, receptionist: null, active: [] };
   if (role === "caller" || role === "both") set.caller = new SaphSession("caller", ui);
   if (role === "receptionist" || role === "both") set.receptionist = new SaphSession("receptionist", ui);
-  if (role === "both") {
-    set.caller.directPeer = set.receptionist;
-    set.receptionist.directPeer = set.caller;
-  }
   set.active = [set.caller, set.receptionist].filter(Boolean);
   return set;
 }

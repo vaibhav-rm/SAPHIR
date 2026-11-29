@@ -56,9 +56,29 @@ const UI = {
     this.frames++; this.bytes += nbytes;
     $("mFrames").textContent = this.frames;
     $("mBytes").textContent = this.bytes;
+    const lf = $("lastframe");
+    if (lf && type) lf.textContent = type + " · " + dir + " · " + nbytes + "B";
     const li = document.createElement("li");
     li.innerHTML = `<b>[${dir}] ${type}</b> · ${nbytes}B<br><code>${text}</code>`;
     $("audit").prepend(li);
+  },
+  // Everything needed to tell handshake from transmission from decode from
+  // authentication failures. Never includes keys or plaintext payloads.
+  diag() {
+    const el = $("diagtext");
+    if (!el || !peers) return;
+    const h = GG.health();
+    const s = peers.active[0] ? peers.active[0].diagnostics() : {};
+    el.textContent = [
+      `role            : ${role}  (this device ${role === "both" ? "runs BOTH — loopback self-test only" : "owns ONE role"})`,
+      `audio context   : ${h.audio} @ ${h.sampleRate}Hz   tx=${h.tx}`,
+      `microphone      : ${h.mic}   blocks=${h.blocks} decodes=${h.decodes} decodeErrors=${h.decodeErrors} lastBlock=${h.lastBlockAgeMs}ms`,
+      `protocol state  : ${s.state}  established=${s.established} did=${s.did}`,
+      `frames          : tx=${s.tx} rx=${s.rx} retransmits=${s.retransmits} timeouts=${s.timeouts}`,
+      `last rx         : ${s.lastRx}`,
+      `peer identity   : ${s.peerIdentity}`,
+      h.error ? `last error      : ${h.error}` : null,
+    ].filter(Boolean).join("\n");
   },
   blocked(reason) {
     this.blocked++;
@@ -79,8 +99,24 @@ let role = params.get("role") || null;
 let peers = null, booted = false;
 
 async function boot() {
-  if (booted) return; booted = true;
-  const ctx = new (window.AudioContext || window.webkitAudioContext)({ sampleRate: 48000 });
+  if (booted) return true; booted = true;
+  let ctx;
+  try {
+    ctx = new (window.AudioContext || window.webkitAudioContext)({ sampleRate: 48000 });
+  } catch (e) {
+    // Some Android builds reject a forced 48kHz context. Falling back to the
+    // device default is better than a dead Start button with no explanation.
+    try {
+      ctx = new (window.AudioContext || window.webkitAudioContext)();
+      UI.banner("⚠ 48kHz audio unsupported — using the device's default rate (" +
+                ctx.sampleRate + "Hz).");
+    } catch (e2) {
+      booted = false;
+      UI.banner("⚠ Audio unavailable (" + (e2 && e2.message ? e2.message : e2) +
+                "). This page needs a secure context (https or localhost) and a working speaker.");
+      return false;
+    }
+  }
   // Start is a user gesture: unlock output now, and again after the page wakes.
   if (ctx.state !== "running") { try { await ctx.resume(); } catch (_) {} }
   document.addEventListener("visibilitychange", () => {
@@ -99,6 +135,19 @@ async function boot() {
     UI.banner("⚠ Microphone lost (" + reason + ") — listening stopped. Reconnect the mic or Reset.");
   };
   GG.onMicBack = () => UI.banner("Microphone is live again — listening resumed.");
+  // One watchdog for both silent failure modes (suspended context, dead mic
+  // graph). It reports only when it actually acts, so it does not spam.
+  let lastWatch = "ok";
+  setInterval(async () => {
+    const w = await GG.watchdog();
+    if (w !== lastWatch) {
+      lastWatch = w;
+      if (w === "capture-restarted") UI.banner("Microphone capture stalled — restarted automatically.");
+      else if (w === "capture-stalled") UI.banner("⚠ Microphone is not delivering audio — check the device and permission.");
+      else if (w.startsWith("audio-")) UI.banner("⚠ Audio context is " + w.slice(6) + " — tap the page, then Reset.");
+    }
+  }, 1000);
+  setInterval(() => UI.diag(), 1000);
   // Capture health in the header: 0 blk/s means the mic graph died, while
   // blocks without decodes means the tones are arriving but not decoding.
   let lastBlocks = 0, lastTick = performance.now();
@@ -118,6 +167,7 @@ async function boot() {
   // Exactly one role per device. Both sessions only in the explicit loopback
   // mode; a real caller never owns a receptionist (see peers.js).
   peers = buildPeerSet(role, UI);
+  UI.diag();
   GG.onText = (text) => {
     if (GG.probeEat(text)) return;
     try { GG.flashPeer(JSON.parse(text).f); } catch (_) {}
@@ -140,7 +190,7 @@ window.addEventListener("DOMContentLoaded", () => {
   $("rolebadge").textContent = "role: " + role;
   $("btnStart").onclick = async () => {
     $("btnStart").disabled = true;
-    await boot();
+    if (!(await boot())) { $("btnStart").disabled = false; return; }
     UI.mood("caller", "listening"); UI.mood("receptionist", "listening");
     if (role === "caller" || role === "both") {
       $("rolebadge").textContent =

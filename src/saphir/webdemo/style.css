@@ -57,6 +57,13 @@ button:disabled { opacity: .3; cursor: default; }
 #meta { color: #3a3a3a; font-size: 12px; margin-top: 14px; font-family: ui-monospace, monospace; }
 #meta b { color: var(--dim); font-weight: 400; }
 
+#diagbox { margin-top: 18px; color: #444; font-size: 12px; }
+#diagbox summary { cursor: pointer; color: #666; font-size: 11.5px; text-transform: uppercase;
+                   letter-spacing: .08em; }
+#diagtext { margin: 10px 0 0; padding: 12px; background: #0b0b0b; border: 1px solid #161616;
+            color: #6d7a8c; font-family: ui-monospace, monospace; font-size: 11.5px;
+            white-space: pre-wrap; overflow-x: auto; }
+
 #picker { position: fixed; inset: 0; background: rgba(0,0,0,.94); display: flex;
           align-items: center; justify-content: center; z-index: 10; }
 #picker[hidden] { display: none; }

@@ -42,10 +42,11 @@ class SaphSession {
     this.echoSent = new Set();   // our own TX heard back by our mic: ignore
     this.recent = new Map();     // raw text -> ms: mic re-decodes one burst N times
     this.welcomed = false;
-    this.busy = false;           // one handshake/exchange at a time
-    this.waiters = [];           // {types, resolve} — response-driven retry
-    this.directPeer = null;      // both-mode: peer session fed directly as mic backup
-    this.directDelay = 1200;     // ms after TX before the direct copy is offered
+    this._hsGen = 0;             // generation of the current handshake
+    this.waiters = [];           // {types, resolve, cancelled} — response-driven retry
+    // Counters exposed by app.js diagnostics. Cross-device failures are almost
+    // always visible here first (TX without RX, RX without decode, retries).
+    this.stats = { tx: 0, rx: 0, retrans: 0, timeouts: 0, decodeErrors: 0 };
     this.inventory = { dbl: { price: 120, left: 3 }, sng: { price: 80, left: 5 } };
   }
 
@@ -62,15 +63,15 @@ class SaphSession {
     const text = JSON.stringify(obj);
     if (text.length > MAX_GG) throw new Error(`frame ${text.length}B over budget`);
     this.ui.robotBeep(this.role, true);
+    this.stats.tx++;
     this.ui.audit(this.role === "caller" ? "A→B" : "B→A", obj.t, text.length, text);
     // Register the echo BEFORE the burst leaves the speaker: the mic stays
     // live during TX (so the peer's reply is never clipped), and our own
     // transmission will be decoded back and must be ignored.
     this.echoSent.add(text);
     if (this.echoSent.size > 60) this.echoSent.delete(this.echoSent.values().next().value);
-    let airMs;
     try {
-      airMs = await GG.send(text, ROLE_COLOR[this.role]);
+      await GG.send(text, ROLE_COLOR[this.role]);
     } catch (e) {
       this.echoSent.delete(text);
       this.ui.robotBeep(this.role, false);
@@ -80,17 +81,9 @@ class SaphSession {
     }
     this.ui.robotBeep(this.role, false);
     GG.setCapture(true);
-    if (this.directPeer) {
-      // Both-mode backup: offer the frame directly after airtime. If the mic
-      // already delivered it, dedupe drops this copy; if the mic is deaf, it
-      // saves the demo. Tones still really played either way.
-      // Offer it only after the burst has left the speaker: firing at a fixed
-      // 1.2s put this frame on top of a still-playing 1.8s burst, so the same
-      // device transmitted twice at once and the far mic decoded neither.
-      const peer = this.directPeer;
-      setTimeout(() => { try { peer.onAir(text, false, "direct"); } catch (_) {} },
-        Math.max(this.directDelay, airMs + 300));
-    }
+    // There is deliberately NO in-process peer feed here. A device's only link
+    // to the other device is the acoustic transport; a shared-object shortcut
+    // made a caller look paired while the remote receptionist never joined.
     return text;
   }
 
@@ -99,6 +92,7 @@ class SaphSession {
   // retransmitting identical bytes would replay a poison payload forever.
   async sendRecv(build, expectTypes) {
     for (let i = 1; i <= ACK_TRIES; i++) {
+      if (i > 1) this.stats.retrans++;
       let obj;
       try {
         obj = typeof build === "function" ? await build() : build;
@@ -115,7 +109,9 @@ class SaphSession {
       }
       this.ui.chan(`waiting for ${expectTypes.join("/")}… try ${i}/${ACK_TRIES}`);
       const got = await wait.promise;
+      if (wait.cancelled) { this.ui.chan("idle"); return null; } // superseded
       if (got) { this.ui.chan("idle"); return got; }
+      this.stats.timeouts++;
     }
     this.ui.chan("idle");
     return null;
@@ -124,7 +120,7 @@ class SaphSession {
   _waitFor(types, ms) {
     let w;
     const promise = new Promise((resolve) => {
-      w = { types, resolve };
+      w = { types, resolve, cancelled: false };
       this.waiters.push(w);
       setTimeout(() => {
         const i = this.waiters.indexOf(w);
@@ -134,39 +130,54 @@ class SaphSession {
     });
     return {
       promise,
+      get cancelled() { return w.cancelled; },
       cancel: () => {
         const i = this.waiters.indexOf(w);
         if (i >= 0) this.waiters.splice(i, 1);
+        w.cancelled = true;
         w.resolve(null);
       },
     };
   }
 
-  async onAir(text, direct = false, via = null) {
+  // Abandon every pending wait: the caller broadened a newer handshake, so an
+  // older attempt's replies must not be mistaken for the new one's.
+  _cancelWaiters() {
+    for (const w of this.waiters.splice(0)) { w.cancelled = true; w.resolve(null); }
+  }
+
+  async onAir(text, injected = false, via = null) {
     let m;
     try { m = JSON.parse(text); } catch (_) { return; } // not ours
     if (!m.t || m.f === this.me) return;                 // wrong format / own echo
-    if (!direct && this.echoSent.has(text)) return;      // our own attack TX heard back
+    if (!injected && this.echoSent.has(text)) return;    // our own attack TX heard back
+    this.stats.rx++;
     this.lastHeard = text;
     if (m.c) this.lastCrypto = text;
     const now = Date.now();                              // same burst decoded again?
-    if (!direct && this.recent.has(text) && now - this.recent.get(text) < 3000) return;
+    if (!injected && this.recent.has(text) && now - this.recent.get(text) < 3000) return;
     this.recent.set(text, now);
     if (this.recent.size > 200) {                        // bounded duplicate cache
       const oldest = this.recent.keys().next().value;
       this.recent.delete(oldest);
     }
     this.ui.audit(m.f === "c" ? "A→B" : "B→A", m.t + " ⇄rx", text.length,
-      (direct ? "[attack path] " : via ? `[${via}] ` : "") + text.slice(0, 140));
+      (injected ? "[injected attack frame] " : via ? `[${via}] ` : "") + text.slice(0, 140));
+    this.lastRx = { t: m.t, q: m.q, at: Date.now() };
     for (const w of this.waiters.splice(0))              // wake up sendRecv first…
       if (w.types.includes(m.t)) w.resolve(m);
-    if (this.role === "caller") await this._callerRecv(m, direct);
-    else await this._recepRecv(m, direct);
+    if (this.role === "caller") await this._callerRecv(m, injected);
+    else await this._recepRecv(m, injected);
   }
 
   /* ---------- caller (initiator, lockstep) ---------- */
   async startCall() {
     const ui = this.ui;
+    // A device can run more than one exchange per page load (retry after a
+    // dropped handshake, second booking). Start from a clean session while
+    // keeping the monotonic task counter: reusing sequence numbers is what
+    // made the caller mistake a fresh RESULT for a replayed one.
+    this._resetExchange();
     ui.say("caller", "Hi, I'd like to book a double room for November 2nd, 2 nights, 2 guests.", true);
     await ui.speak("Hi, I'd like to book a double room for November 2nd, 2 nights, 2 guests.");
     ui.say("receptionist", "Let me check… yes, double rooms available at $120 per night.", true);
@@ -181,7 +192,9 @@ class SaphSession {
     this.dh = await Crypto2.genDH();
     const k2 = await this.sendRecv({ t: "KEY1", f: "c", p: this.dh.pubB64 }, ["KEY2"]);
     if (!k2) return noAir();
-    if (!this.aes) this.aes = await Crypto2.derive(this.dh, k2.p);
+    // Always re-derive: a retried handshake carries a fresh ephemeral key, so
+    // keeping keys from the superseded attempt silently breaks every frame.
+    this.aes = await Crypto2.derive(this.dh, k2.p);
     this.established = true;
     ui.sessionLine("Paired · ECDH P-256 → AES-GCM-256 · response-driven retry armed");
     ui.say("caller", "🔐 SAPHIR established — structured tasks from here", false);
@@ -218,6 +231,14 @@ class SaphSession {
   }
 
   async _openResult(m, attack = false) {
+    if (!this.aes) {
+      // A RESULT from an older/foreign session (or one overheard before our
+      // handshake finished) cannot be authenticated. Ignore it; it is not an
+      // attack, and treating it as one made cross-device runs show false
+      // "BLOCKED" lines.
+      this.ui.audit("SYS", "NOTE", 0, `ignored RESULT q=${m.q} with no session keys`);
+      return null;
+    }
     const key = `r:${m.q}`;
     if (this.seen.has(key)) {
       // Seen before: silent idempotent re-delivery, unless this IS the attack.
@@ -236,42 +257,45 @@ class SaphSession {
   }
 
   /* ---------- receptionist (responder, lockstep loop) ---------- */
-  async _recepRecv(m, direct = false) {
+  async _recepRecv(m, injected = false) {
     if (m.t === "HELLO") {
-      if (this.busy) return;                     // already mid-handshake
-      this.busy = true;
-      try {
-        // A caller that reloaded starts over with a new ephemeral DID and keys.
-        if (this.established) this._resetSession();
-        this.welcomed = true;
-        const ui = this.ui;
-        ui.setMode("SAPHIR");
-        ui.say("receptionist", "An AI caller! Switching to SAPHIR.", true);
-        // Reply first, speak after. Waiting on speechSynthesis stalled pairing
-        // for up to 9s on phones (and speech may never start without a
-        // gesture), which made the caller time out before the WELCOME.
-        ui.speak("An AI caller! Switching to SAPHIR.");
-        const k1 = await this.sendRecv(
-          { t: "WELCOME", f: "r", did: this.did, sel: "std" }, ["KEY1"]);
-        // Nothing came back: let a HELLO retry start the pairing again instead
-        // of wedging this side until the page is reloaded.
-        if (!k1) { this._resetSession(); return; }
-        await this._exchange(k1);
-      } finally {
-        this.busy = false;
-      }
-    } else if (direct && m.t === "TASK") {
+      // A HELLO while a handshake is still in flight means our WELCOME (or the
+      // caller's KEY1) was lost. Abandon the old attempt and answer the new
+      // one: ignoring it wedged this side until a page reload.
+      const gen = ++this._hsGen;
+      this._cancelWaiters();
+      // A caller that reloaded starts over with a new ephemeral DID and keys.
+      if (this.established) this._resetSession();
+      this.welcomed = true;
+      const ui = this.ui;
+      ui.setMode("SAPHIR");
+      ui.say("receptionist", "An AI caller! Switching to SAPHIR.", true);
+      // Reply first, speak after. Waiting on speechSynthesis stalled pairing
+      // for up to 9s on phones (and speech may never start without a
+      // gesture), which made the caller time out before the WELCOME.
+      ui.speak("An AI caller! Switching to SAPHIR.");
+      const k1 = await this.sendRecv(
+        { t: "WELCOME", f: "r", did: this.did, sel: "std" }, ["KEY1"]);
+      if (gen !== this._hsGen) return;           // superseded by a newer HELLO
+      if (!k1) { this._resetSession(); return; }
+      await this._exchange(k1, gen);
+    } else if (injected && m.t === "TASK") {
       // Attack simulation: run the REAL checks, never execute.
       await this._attackTask(m);
     }
   }
 
-  _resetSession() {
+  _resetExchange() {
+    // Clears per-session material, never the task counter `q`.
     this.dh = null; this.aes = null;
     this.established = false; this.welcomed = false; this.done = false;
-    this.q = 0;
     this.seen.clear(); this.opened.clear(); this.taskCache.clear();
-    for (const w of this.waiters.splice(0)) w.resolve(null);
+    this.lastRx = null;
+    this._cancelWaiters();
+  }
+
+  _resetSession() {
+    this._resetExchange();
     this.ui.mood("receptionist", "listening");
   }
 
@@ -283,8 +307,9 @@ class SaphSession {
     ui.audit("SYS", "NOTE", 0, "attack frame unexpectedly valid — ignored, never executed");
   }
 
-  async _exchange(m) {
+  async _exchange(m, gen = this._hsGen) {
     const ui = this.ui;
+    if (gen !== this._hsGen) return;             // a newer handshake took over
     if (!m || m.t === "DONE") {
       if (m) {
         ui.banner("✅ Exchange complete — audited on both sides.");
@@ -300,11 +325,13 @@ class SaphSession {
       this.established = true;
       ui.sessionLine("Paired · ECDH P-256 → AES-GCM-256 · response-driven retry armed");
       ui.unlockAttacks();
-      await this._exchange(await this.sendRecv(
-        { t: "KEY2", f: "r", p: this.dh.pubB64 }, ["TASK", "DONE"]));
+      const nxt = await this.sendRecv(
+        { t: "KEY2", f: "r", p: this.dh.pubB64 }, ["TASK", "DONE"]);
+      await this._exchange(nxt, gen);
       return;
     }
     if (m.t === "TASK") {
+      if (!this.aes) { this.ui.blocked("TASK arrived before the handshake finished"); return; }
       const key = `c:${m.q}`;
       let res, fresh = false;
       if (this.seen.has(key) && this.taskCache.has(key)) {
@@ -321,8 +348,11 @@ class SaphSession {
       this.taskCache.set(key, res);
       fresh = true;
       }
-      this.q++;
-      const myQ = this.q, myRes = res;
+      // Echo the caller's task sequence in the RESULT. The caller keys its
+      // replay/idempotency cache by this value, so a receptionist restart that
+      // resets its own counter can never collide with a cached old result.
+      const myQ = Number.isInteger(m.q) ? m.q : ++this.q;
+      const myRes = res;
       const buildRes = async () => {
         const s = await Crypto2.seal(this.aes, qsEncode(myRes));
         // f-first key order: verified ggwave-friendly shape (see file header).
@@ -330,7 +360,7 @@ class SaphSession {
       };
       const nxt = await this.sendRecv(buildRes, ["TASK", "DONE"]);
       if (fresh) ui.say("receptionist", `✓ ${m.i} → ${JSON.stringify(res)}`, false);
-      await this._exchange(nxt);
+      await this._exchange(nxt, gen);
     }
   }
 
@@ -348,6 +378,27 @@ class SaphSession {
       return { ok: "0", err: "soldout" };
     }
     return { ok: "0", err: "unknown" };
+  }
+
+  /* ---------- diagnostics ---------- */
+  diagnostics() {
+    return {
+      role: this.role,
+      did: this.did,
+      state: this.done ? "complete"
+        : this.established ? "established"
+        : this.welcomed ? "handshaking" : "idle",
+      established: this.established,
+      q: this.q,
+      seen: this.seen.size,
+      tx: this.stats.tx, rx: this.stats.rx,
+      retransmits: this.stats.retrans, timeouts: this.stats.timeouts,
+      decodeErrors: this.stats.decodeErrors,
+      lastRx: this.lastRx ? this.lastRx.t + " q=" + this.lastRx.q : "none",
+      // The demo handshake proves key possession, not peer identity: there is
+      // no pin or SAS here. Say so instead of implying authentication.
+      peerIdentity: "unauthenticated (demo ECDH, no pin/SAS)",
+    };
   }
 
   /* ---------- attacks: replay / forge the last overheard frame, for real ---- */

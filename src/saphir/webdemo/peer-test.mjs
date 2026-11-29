@@ -21,6 +21,14 @@ if (!appSrc.includes("buildPeerSet(") || /new\s+SaphSession\s*\(/.test(appSrc)) 
   console.error("peer-test: app.js must build sessions via buildPeerSet(), not inline");
   process.exit(1);
 }
+// Static guard: no in-process peer feed. Cross-device traffic goes through the
+// acoustic transport only; a shared-object shortcut once faked a completed call.
+for (const f of ["session.js", "peers.js"]) {
+  if (/\bdirectPeer\b/.test(load(f))) {
+    console.error(`peer-test: ${f} still wires a direct (non-acoustic) peer`);
+    process.exit(1);
+  }
+}
 
 const ctx = vm.createContext({
   console, setTimeout, clearTimeout, process,
@@ -63,12 +71,17 @@ await vm.runInContext(`(async () => {
     }
 
     let tx = 0, dropFirstTask = !!opts.dropFirstTask, duplicateEvery = !!opts.duplicateEvery;
+    let dropWelcomes = opts.interrupted ? 2 : 0;
+    const taskQs = [], resultQs = [];
     globalThis.GG = {
       async send(text) {
         tx++;
         assert(text.length <= 138, tag + ": frame over budget " + text.length);
         const m = JSON.parse(text);
+        if (dropWelcomes > 0 && m.t === "WELCOME") { dropWelcomes--; return 1; }
         if (dropFirstTask && m.t === "TASK") { dropFirstTask = false; return 1; }
+        if (m.t === "TASK") taskQs.push(m.q);
+        if (m.t === "RESULT") resultQs.push(m.q);
         const deliver = () => {
           for (const dev of [devA, devB])
             for (const s of dev.active) s.onAir(text);
@@ -84,14 +97,35 @@ await vm.runInContext(`(async () => {
       resumeAudio: async () => true, restartMic: async () => true,
     };
 
-    const caller = callerRoleOnA ? devA.caller : devB.caller;
-    const recep = callerRoleOnA ? devB.receptionist : devA.receptionist;
+    let caller = callerRoleOnA ? devA.caller : devB.caller;
+    let recep = callerRoleOnA ? devB.receptionist : devA.receptionist;
     await caller.startCall();
     await nap(400);
     assert(caller.done, tag + ": caller completed");
     assert(log.unlocked, tag + ": attacks unlocked after a real result");
     assert(log.blocked.length === 0, tag + ": no false blocks " + JSON.stringify(log.blocked));
     assert(recep.inventory.dbl.left === 2, tag + ": exactly one booking, left=" + recep.inventory.dbl.left);
+    // A RESULT must echo the request's sequence; otherwise a receptionist that
+    // restarted its own counter collides with the caller's replay cache and
+    // the caller silently shows a stale result.
+    assert(taskQs.length === resultQs.length,
+      tag + ": every TASK answered (" + taskQs.length + " vs " + resultQs.length + ")");
+    for (let i = 0; i < taskQs.length; i++)
+      assert(taskQs[i] === resultQs[i],
+        tag + ": RESULT q " + resultQs[i] + " != TASK q " + taskQs[i]);
+
+    if (opts.secondCall) {
+      // Receptionist device refreshed: brand-new session, sequence counter 0.
+      const fresh = new SaphSession("receptionist", makeUI(log));
+      if (callerRoleOnA) { devB.receptionist = fresh; devB.active = [fresh]; }
+      else { devA.receptionist = fresh; devA.active = [fresh]; }
+      recep = fresh;
+      await caller.startCall();
+      await nap(400);
+      assert(caller.done, tag + ": second call completed after peer refresh");
+      assert(recep.inventory.dbl.left === 2,
+        tag + ": second call executed exactly once, left=" + recep.inventory.dbl.left);
+    }
     console.log(tag + " OK (tx=" + tx + ")");
   }
 
@@ -99,6 +133,8 @@ await vm.runInContext(`(async () => {
   await run(false, "laptop-caller -> phone-receptionist");
   await run(true, "lossy first TASK", { dropFirstTask: true });
   await run(false, "duplicate acoustic frames", { duplicateEvery: true });
+  await run(true, "interrupted handshake (lost WELCOMEs)", { interrupted: true });
+  await run(false, "receptionist refreshed between calls", { secondCall: true });
   console.log("ALL PEER OK");
 })()`, ctx);
 

@@ -3,8 +3,11 @@
 //   loss (retry must save it), then all four attacks.
 // Scenario C (re-pair): a reloaded caller pairs with the same receptionist and
 //   books again, instead of the phone staying deaf after one exchange.
-// Scenario B (mic deaf): delivery ONLY via the both-mode direct feed.
-// All must complete with zero false blocks and the expected supply.
+// Scenario D (interrupted handshake): the first two WELCOMEs are lost, so the
+//   caller retries HELLO and the receptionist must restart rather than wedge.
+// Scenario B (deaf mic): NO delivery at all. The caller must fail loudly; a
+//   simulated in-process peer feed used to fake success here and is gone.
+// All completing scenarios must have zero false blocks and the expected stock.
 import fs from "fs";
 import vm from "vm";
 import path from "path";
@@ -29,36 +32,46 @@ await vm.runInContext(`(async () => {
   const assert = (c, m) => { if (!c) { globalThis.__fail = m; throw new Error(m); } };
   const nap = (ms) => new Promise((r) => setTimeout(r, ms));
 
-  async function scenario(deaf, tag) {
-    const log = { blocked: [], unlocked: false };
-    const ui = {
+  function makeUI(log) {
+    return {
       say: () => {}, speak: async () => {}, sessionLine: () => {}, setMode: () => {},
       mood: () => {}, robotBeep: () => {}, chan: () => {},
-      banner: () => {}, audit: () => {},
+      banner: (m) => log.banners.push(m), audit: () => {},
       blocked: (r) => log.blocked.push(r),
       unlockAttacks: () => (log.unlocked = true),
     };
+  }
+
+  async function scenario(deaf, tag, opts = {}) {
+    const log = { blocked: [], banners: [], unlocked: false };
+    const ui = makeUI(log);
     const caller = new SaphSession("caller", ui);
     const recep = new SaphSession("receptionist", ui);
-    caller.directDelay = 15; recep.directDelay = 15;
-    if (deaf) { caller.directPeer = recep; recep.directPeer = caller; }
-    let dropNextTask = !deaf, txCount = 0, maxLen = 0;
+    let dropNextTask = !deaf && !opts.interrupted, txCount = 0, maxLen = 0;
+    let dropWelcomes = opts.interrupted ? 2 : 0;
     globalThis.GG = {
       async send(text) {
         txCount++; maxLen = Math.max(maxLen, text.length);
         assert(text.length <= 138, tag + ": frame over budget: " + text.length);
         const m = JSON.parse(text);
-        if (!(dropNextTask && m.t === "TASK")) {
-          const dst = m.f === "c" ? recep : caller;
-          if (!deaf) setTimeout(() => dst.onAir(text), 5); // air works
-          // deaf mode: mic hears nothing — direct feed (scheduled by sendRaw) saves it
-        } else dropNextTask = false;
+        if (deaf) { await nap(2); return; }        // mic hears nothing at all
+        if (dropWelcomes > 0 && m.t === "WELCOME") { dropWelcomes--; await nap(2); return; }
+        if (dropNextTask && m.t === "TASK") { dropNextTask = false; await nap(2); return; }
+        const dst = m.f === "c" ? recep : caller;
+        setTimeout(() => dst.onAir(text), 5);
         await nap(2);
       },
       setCapture() {},
     };
     await caller.startCall();
-    await nap(80);
+    await nap(120);
+    if (deaf) {
+      assert(!caller.done, tag + ": caller must NOT report success with no air");
+      assert(caller.stats.timeouts >= 3, tag + ": HELLO retries timed out");
+      assert(log.banners.some((b) => /No reply/.test(b)), tag + ": failure surfaced");
+      console.log(tag + " OK (fails loudly, tx=" + txCount + ")");
+      return { caller, recep, log, ui };
+    }
     assert(log.unlocked, tag + ": booking completed");
     assert(log.blocked.length === 0, tag + ": no false blocks: " + JSON.stringify(log.blocked));
     assert(recep.inventory.dbl.left === 2, tag + ": exactly one booking");
@@ -104,7 +117,11 @@ await vm.runInContext(`(async () => {
     console.log("re-pair OK (tx=" + tx + ")");
   }
 
-  await scenario(true, "deaf-mic+direct");
+  // Scenario D: the first two WELCOMEs are lost. The caller's HELLO retry must
+  // restart the receptionist's half-open handshake instead of wedging it.
+  await scenario(false, "interrupted-handshake", { interrupted: true });
+
+  await scenario(true, "deaf-mic");
   console.log("ALL SMOKE OK");
 })()`, ctx);
 

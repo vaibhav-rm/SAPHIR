@@ -8,6 +8,7 @@ const GG = {
   ready: false, gg: null, inst: null, ctx: null,
   protocol: null, capturing: false, recorder: null, mediaStream: null,
   blocks: 0, decodes: 0, // capture-health counters, shown in the header
+  decodeErrors: 0, lastError: null, lastDecodeAt: 0, _lastRestart: 0,
   micActive: false, lastBlockAt: 0, _txChain: Promise.resolve(), txActive: false,
   onText: null, // (text) => void, called for every decoded payload
   onMicLost: null, onMicBack: null,
@@ -133,16 +134,63 @@ const GG = {
     if (!this.capturing) return null;
     this.lastBlockAt = performance.now();
     this.blocks++;
-    const res = this.gg.decode(this.inst, this.bytesForDecode(samples));
+    let res;
+    try {
+      res = this.gg.decode(this.inst, this.bytesForDecode(samples));
+    } catch (e) {
+      // A throwing decode must not kill the worklet message handler; count it
+      // so diagnostics can tell "decoder erroring" from "decoder silent".
+      this.decodeErrors++;
+      this.lastError = "decode: " + (e && e.message ? e.message : e);
+      return null;
+    }
     if (!res || !res.length) return null;
     try {
       const text = new TextDecoder("utf-8").decode(res);
       this.decodes++;
+      this.lastDecodeAt = performance.now();
       if (this.onText) this.onText(text);
       return text;
-    } catch (_) {
+    } catch (e) {
+      this.decodeErrors++;
+      this.lastError = "utf8: " + (e && e.message ? e.message : e);
       return null;
     }
+  },
+
+  // Non-secret transport facts for the diagnostics panel.
+  health() {
+    return {
+      audio: this.ctx ? this.ctx.state : "no-context",
+      sampleRate: this.ctx ? this.ctx.sampleRate : 0,
+      mic: this.micActive ? (this.capturing ? "live" : "muted") : "lost",
+      blocks: this.blocks, decodes: this.decodes,
+      decodeErrors: this.decodeErrors,
+      lastBlockAgeMs: this.lastBlockAt
+        ? Math.round(performance.now() - this.lastBlockAt) : null,
+      tx: this.txActive, error: this.lastError,
+    };
+  },
+
+  // Called once a second by app.js. Recovers the two failure modes that made a
+  // device look alive while hearing nothing: a suspended AudioContext and a
+  // mic graph that silently stopped producing blocks. Returns a status string
+  // so the UI can report recovery attempts.
+  async watchdog() {
+    if (!this.ready) return "not-ready";
+    if (this.ctx && this.ctx.state !== "running") {
+      const ok = await this.resumeAudio();
+      if (!ok) return "audio-" + this.ctx.state;
+    }
+    if (!this.micActive) return "mic-lost";
+    const idle = performance.now() - this.lastBlockAt;
+    if (idle > 3000 && performance.now() - this._lastRestart > 5000 && !this.txActive) {
+      this._lastRestart = performance.now();
+      this.log("capture stalled for " + Math.round(idle) + "ms; restarting");
+      const ok = await this.restartMic();
+      return ok ? "capture-restarted" : "capture-stalled";
+    }
+    return idle > 3000 ? "capture-stalled" : "ok";
   },
 
   async startMic() {
@@ -187,14 +235,15 @@ const GG = {
     });
   },
 
-  async restartMic() {
-    if (this.micActive) return true;
+  async restartMic(force = false) {
+    if (this.micActive && !force) return true;
     // Tear down the dead graph before rebuilding it; a half-connected worklet
     // would keep posting blocks and hide the failure.
     try { if (this.recorder) this.recorder.disconnect(); } catch (_) {}
     try { if (this.mediaStream) this.mediaStream.disconnect(); } catch (_) {}
     try { if (this._micTrack) this._micTrack.stop(); } catch (_) {}
     this.recorder = null; this.mediaStream = null; this._micTrack = null;
+    this.micActive = false; this.capturing = false;
     try {
       await this.startMic();
       if (this.onMicBack) this.onMicBack();
