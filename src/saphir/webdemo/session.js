@@ -49,23 +49,47 @@ class SaphSession {
     this.inventory = { dbl: { price: 120, left: 3 }, sng: { price: 80, left: 5 } };
   }
 
+  /* Explicit listening state for the receptionist role. The microphone graph
+   * is already running after boot; this only makes the role visible and arms
+   * the UI. A caller never calls this. */
+  startListening() {
+    this.ui.sessionLine(`Listening as receptionist · local DID ${this.did} · waiting for HELLO`);
+    this.ui.mood("receptionist", "listening");
+  }
+
   /* ---------- transport ---------- */
   async sendRaw(obj) {
     const text = JSON.stringify(obj);
     if (text.length > MAX_GG) throw new Error(`frame ${text.length}B over budget`);
     this.ui.robotBeep(this.role, true);
     this.ui.audit(this.role === "caller" ? "A→B" : "B→A", obj.t, text.length, text);
-    await GG.send(text, ROLE_COLOR[this.role]);
+    // Register the echo BEFORE the burst leaves the speaker: the mic stays
+    // live during TX (so the peer's reply is never clipped), and our own
+    // transmission will be decoded back and must be ignored.
     this.echoSent.add(text);
     if (this.echoSent.size > 60) this.echoSent.delete(this.echoSent.values().next().value);
+    let airMs;
+    try {
+      airMs = await GG.send(text, ROLE_COLOR[this.role]);
+    } catch (e) {
+      this.echoSent.delete(text);
+      this.ui.robotBeep(this.role, false);
+      GG.setCapture(true);
+      this.ui.banner("📻 Transmit failed: " + (e && e.message ? e.message : e));
+      throw e;
+    }
     this.ui.robotBeep(this.role, false);
     GG.setCapture(true);
     if (this.directPeer) {
       // Both-mode backup: offer the frame directly after airtime. If the mic
       // already delivered it, dedupe drops this copy; if the mic is deaf, it
       // saves the demo. Tones still really played either way.
+      // Offer it only after the burst has left the speaker: firing at a fixed
+      // 1.2s put this frame on top of a still-playing 1.8s burst, so the same
+      // device transmitted twice at once and the far mic decoded neither.
       const peer = this.directPeer;
-      setTimeout(() => { try { peer.onAir(text, false, "direct"); } catch (_) {} }, this.directDelay);
+      setTimeout(() => { try { peer.onAir(text, false, "direct"); } catch (_) {} },
+        Math.max(this.directDelay, airMs + 300));
     }
     return text;
   }
@@ -75,11 +99,22 @@ class SaphSession {
   // retransmitting identical bytes would replay a poison payload forever.
   async sendRecv(build, expectTypes) {
     for (let i = 1; i <= ACK_TRIES; i++) {
+      let obj;
+      try {
+        obj = typeof build === "function" ? await build() : build;
+      } catch (e) {
+        this.ui.banner("Encryption/serialisation failed: " + (e && e.message ? e.message : e));
+        return null;
+      }
       const wait = this._waitFor(expectTypes, ACK_TIMEOUT); // arm BEFORE tx (loopback-safe)
-      const obj = typeof build === "function" ? await build() : build;
-      await this.sendRaw(obj);
+      try {
+        await this.sendRaw(obj);
+      } catch (_) {
+        wait.cancel();                       // do not wait out the timeout on a dead TX
+        continue;
+      }
       this.ui.chan(`waiting for ${expectTypes.join("/")}… try ${i}/${ACK_TRIES}`);
-      const got = await wait;
+      const got = await wait.promise;
       if (got) { this.ui.chan("idle"); return got; }
     }
     this.ui.chan("idle");
@@ -87,8 +122,9 @@ class SaphSession {
   }
 
   _waitFor(types, ms) {
-    return new Promise((resolve) => {
-      const w = { types, resolve };
+    let w;
+    const promise = new Promise((resolve) => {
+      w = { types, resolve };
       this.waiters.push(w);
       setTimeout(() => {
         const i = this.waiters.indexOf(w);
@@ -96,6 +132,14 @@ class SaphSession {
         resolve(null);
       }, ms);
     });
+    return {
+      promise,
+      cancel: () => {
+        const i = this.waiters.indexOf(w);
+        if (i >= 0) this.waiters.splice(i, 1);
+        w.resolve(null);
+      },
+    };
   }
 
   async onAir(text, direct = false, via = null) {
@@ -108,6 +152,10 @@ class SaphSession {
     const now = Date.now();                              // same burst decoded again?
     if (!direct && this.recent.has(text) && now - this.recent.get(text) < 3000) return;
     this.recent.set(text, now);
+    if (this.recent.size > 200) {                        // bounded duplicate cache
+      const oldest = this.recent.keys().next().value;
+      this.recent.delete(oldest);
+    }
     this.ui.audit(m.f === "c" ? "A→B" : "B→A", m.t + " ⇄rx", text.length,
       (direct ? "[attack path] " : via ? `[${via}] ` : "") + text.slice(0, 140));
     for (const w of this.waiters.splice(0))              // wake up sendRecv first…
@@ -223,6 +271,8 @@ class SaphSession {
     this.established = false; this.welcomed = false; this.done = false;
     this.q = 0;
     this.seen.clear(); this.opened.clear(); this.taskCache.clear();
+    for (const w of this.waiters.splice(0)) w.resolve(null);
+    this.ui.mood("receptionist", "listening");
   }
 
   async _attackTask(m) {

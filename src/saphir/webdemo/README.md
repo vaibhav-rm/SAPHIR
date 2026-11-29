@@ -93,16 +93,38 @@ PYTHONPATH=src python -m saphir.webdemo
   ⚔ Forge flips a ciphertext byte with a fresh seq (rejected by AES-GCM).
 - English lines are spoken with browser TTS.
 
+## Role isolation (the cross-device fix)
+
+A caller device builds **only** a caller session; a receptionist device builds
+**only** a receptionist session. Both sessions exist only in the explicit
+`?role=both` loopback mode. The original demo built both on every device and
+fed every decoded frame to both, so a caller that heard its own HELLO through
+its speaker let a local shadow receptionist answer — the caller "completed"
+while the remote device never joined. Session construction now lives in
+`peers.js` and `app.js` cannot instantiate sessions directly.
+
+Capture also stays live through a device's own burst (its own frame is
+suppressed by `echoSent`). Muting during TX clipped the peer's reply if it
+started before the local tail finished.
+
 ## Headless test (no mic needed)
 
 ```bash
+node src/saphir/webdemo/peer-test.mjs
 node src/saphir/webdemo/smoke-test.mjs
 node src/saphir/webdemo/wasm-test.mjs
 ```
 
-Drives both sessions through loopback delivery with real crypto, one injected
-TASK loss (retry must save it), then all four attacks. Must print
-`ALL SMOKE OK`. The second test runs the real vendored WASM: it encodes every
+`peer-test.mjs` models two independent devices and broadcasts every burst to
+every session on **both** devices (worst-case self-hearing). It asserts each
+device owns exactly one role, and that a real remote receptionist — not a
+shadow — executes the booking, in both role directions, under first-TASK loss
+and duplicate frames. It also statically rejects `new SaphSession(...)` in
+`app.js`.
+
+`smoke-test.mjs` drives both sessions through loopback delivery with real
+crypto, one injected TASK loss (retry must save it), then all four attacks.
+Must print `ALL SMOKE OK`. The second test runs the real vendored WASM: it encodes every
 frame shape, checks the F32 sample conversions used for playback and for the
 microphone, then decodes each burst back through the same 1024-sample chunk path
 the page uses, printing `ALL WASM OK`.

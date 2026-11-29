@@ -76,35 +76,62 @@ const UI = {
 };
 
 let role = params.get("role") || null;
-let callerSess = null, recepSess = null, booted = false;
+let peers = null, booted = false;
 
 async function boot() {
   if (booted) return; booted = true;
   const ctx = new (window.AudioContext || window.webkitAudioContext)({ sampleRate: 48000 });
+  // Start is a user gesture: unlock output now, and again after the page wakes.
+  if (ctx.state !== "running") { try { await ctx.resume(); } catch (_) {} }
+  document.addEventListener("visibilitychange", () => {
+    if (document.hidden) return;
+    GG.resumeAudio().then(() => {
+      if (!GG.micActive) GG.restartMic().catch(() => {});
+    }).catch(() => {});
+  });
   await GG.init(ctx);
   GG.scope($("wave"));
   try { await GG.startMic(); }
   catch (e) {
     UI.banner("⚠ Mic blocked — allow microphone access, then Reset. (localhost or HTTPS required)");
   }
+  GG.onMicLost = (reason) => {
+    UI.banner("⚠ Microphone lost (" + reason + ") — listening stopped. Reconnect the mic or Reset.");
+  };
+  GG.onMicBack = () => UI.banner("Microphone is live again — listening resumed.");
+  // Capture health in the header: 0 blk/s means the mic graph died, while
+  // blocks without decodes means the tones are arriving but not decoding.
+  let lastBlocks = 0, lastTick = performance.now();
+  setInterval(() => {
+    const now = performance.now();
+    const rate = Math.round(((GG.blocks - lastBlocks) * 1000) / Math.max(now - lastTick, 1));
+    lastBlocks = GG.blocks; lastTick = now;
+    const lab = $("miclabel");
+    if (!lab) return;
+    if (!GG.micActive) { lab.textContent = "mic lost"; return; }
+    if (!GG.capturing) return;
+    lab.textContent = GG.ctx && GG.ctx.state !== "running"
+      ? "mic paused · audio " + GG.ctx.state
+      : `mic live · ${rate} blk/s · ${GG.decodes} frames`;
+  }, 1000);
+
+  // Exactly one role per device. Both sessions only in the explicit loopback
+  // mode; a real caller never owns a receptionist (see peers.js).
+  peers = buildPeerSet(role, UI);
   GG.onText = (text) => {
     if (GG.probeEat(text)) return;
     try { GG.flashPeer(JSON.parse(text).f); } catch (_) {}
-    if (callerSess) callerSess.onAir(text);
-    if (recepSess) recepSess.onAir(text);
+    routeIncoming(peers, text);
   };
-  callerSess = new SaphSession("caller", UI);
-  recepSess = new SaphSession("receptionist", UI);
+  UI.sessionLine("ggwave audible-fast ready · role " + role + " · press Start");
   if (role === "both") {
-    callerSess.directPeer = recepSess;
-    recepSess.directPeer = callerSess;
+    // Loopback self-test only makes sense when both roles share one device.
+    UI.sessionLine("mic self-test… playing a probe tone");
+    const heard = await GG.probe();
+    UI.sessionLine(heard
+      ? "ggwave ready · mic hears this device ✓ — press Start"
+      : "ggwave ready · self-test inconclusive — direct feed backs it up");
   }
-  UI.sessionLine("mic self-test… playing a probe tone");
-  const heard = await GG.probe();
-  UI.sessionLine(heard
-    ? "ggwave audible-fast ready · mic hears this device ✓ — press Start"
-    : "ggwave ready · self-test inconclusive (speaker→mic muted?) — press Start" +
-      (role === "both" ? " · direct feed backs it up" : " · retries cover it"));
 }
 
 window.addEventListener("DOMContentLoaded", () => {
@@ -118,22 +145,23 @@ window.addEventListener("DOMContentLoaded", () => {
     if (role === "caller" || role === "both") {
       $("rolebadge").textContent =
         role === "both" ? "both roles · one device (loopback)" : "you are the caller 📞";
-      await callerSess.startCall();
+      await peers.caller.startCall();
     } else {
       $("rolebadge").textContent = "you are the receptionist 🏨 — listening…";
+      peers.receptionist.startListening();
       UI.banner("Listening as receptionist — start the CALLER on the other device.");
       const heardAt = UI.frames;
       setTimeout(() => {
         if (UI.frames !== heardAt) return;
         const level = GG.micLevel();
         UI.banner(level < 0.01
-          ? "Mic hears silence — check the mic is live (top right), raise the caller's volume, and make sure that page says 'you are the caller' (not 'both')."
-          : "Mic hears sound but no SAPHIR frame decoded — move the devices closer, mute background noise, and keep both volumes up. Tones retry automatically.");
-        $("sessline").textContent += ` · mic level ${level.toFixed(3)}`;
+          ? `Mic hears silence (level ${level.toFixed(3)}, ${GG.blocks} blocks) — check the mic is live (top right), raise the caller's volume, and make sure that page says 'you are the caller' (not 'both').`
+          : `Mic hears sound (level ${level.toFixed(3)}) but no SAPHIR frame decoded — move the devices closer, mute background noise, keep both volumes up. Tones retry automatically.`);
+        $("sessline").textContent += ` · mic level ${level.toFixed(3)} · ${GG.blocks} blocks · ${GG.decodes} frames`;
       }, 20000);
     }
   };
-  const sess = () => (role === "receptionist" ? recepSess : callerSess);
+  const sess = () => (role === "receptionist" ? peers.receptionist : peers.caller);
   $("btnReplay").onclick = async () => {
     $("btnReplay").disabled = true;
     try { await sess().replayLast(); } finally { $("btnReplay").disabled = false; }

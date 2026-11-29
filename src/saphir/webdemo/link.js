@@ -7,7 +7,10 @@
 const GG = {
   ready: false, gg: null, inst: null, ctx: null,
   protocol: null, capturing: false, recorder: null, mediaStream: null,
+  blocks: 0, decodes: 0, // capture-health counters, shown in the header
+  micActive: false, lastBlockAt: 0, _txChain: Promise.resolve(), txActive: false,
   onText: null, // (text) => void, called for every decoded payload
+  onMicLost: null, onMicBack: null,
   log: (...a) => console.log("[ggwave]", ...a),
 
   async init(ctx) {
@@ -60,12 +63,38 @@ const GG = {
     return new Int8Array(samples.buffer, samples.byteOffset, samples.byteLength);
   },
 
+  // Bring the AudioContext back after a phone lock, tab switch, or an audio
+  // focus steal (speechSynthesis). Returns true when it is running.
+  async resumeAudio() {
+    if (!this.ctx) return false;
+    if (this.ctx.state === "running") return true;
+    try { await this.ctx.resume(); } catch (_) {}
+    return this.ctx.state === "running";
+  },
+
   // Encode text -> real ggwave waveform -> play. Returns airtime ms.
-  // listen=true keeps capture running so the probe can hear this device.
-  async send(text, color, listen = false) {
+  // Capture stays live through our own burst: the peer can start its reply
+  // before our tail finishes, and muting would clip the reply. Our own frame
+  // is decoded too but sendRaw has already put it in echoSent, so it is
+  // ignored. Every transmission is serialized: overlapping bursts make the far
+  // mic decode neither.
+  send(text, color) {
+    const run = () => this._sendNow(text, color);
+    const p = this._txChain.then(run, run);
+    this._txChain = p.catch(() => {});
+    return p;
+  },
+
+  async _sendNow(text, color) {
     if (!this.ready) throw new Error("ggwave not initialized (click Start first)");
     if (text.length > 138) throw new Error(`payload ${text.length}B exceeds 138B ggwave budget`);
-    this.setCapture(listen);
+    this.setCapture(true);
+    // Never overlap speech with a burst. Android Chrome hands audio focus to
+    // speechSynthesis, which suspends this AudioContext mid-burst: a 1.8s tone
+    // comes out as ~0.5s and the far side decodes nothing.
+    if (window.speechSynthesis) { try { speechSynthesis.cancel(); } catch (_) {} }
+    const running = await this.resumeAudio();
+    if (!running) throw new Error("audio context " + (this.ctx ? this.ctx.state : "missing"));
     const wav = this.gg.encode(this.inst, text, this.protocol, 10);
     const pcm = this.pcmFromEncoded(wav);
     const buf = this.ctx.createBuffer(1, pcm.length, this.ctx.sampleRate);
@@ -75,9 +104,14 @@ const GG = {
     const ms = (pcm.length / this.ctx.sampleRate) * 1000;
     if (color) this._txColor = color;
     this._txUntil = performance.now() + ms;
-    src.start();
-    await new Promise((r) => { src.onended = r; setTimeout(r, ms + 400); });
-    await new Promise((r) => setTimeout(r, 250)); // tail guard
+    this.txActive = true;
+    try {
+      src.start();
+      await new Promise((r) => { src.onended = r; setTimeout(r, ms + 400); });
+    } finally {
+      this.txActive = false;
+    }
+    await new Promise((r) => setTimeout(r, 250)); // acoustic tail / reverb guard
     return ms;
   },
 
@@ -87,20 +121,23 @@ const GG = {
   // good, which leaves the receptionist permanently deaf. Keeping the graph
   // connected and skipping work while muted costs one early return per block.
   setCapture(on) {
-    this.capturing = on;
+    this.capturing = on && this.micActive;
     const dot = document.getElementById("micdot"), lab = document.getElementById("miclabel");
-    if (dot) dot.className = "mdot " + (on ? "on" : "");
-    if (lab) lab.textContent = on ? "mic live" : "mic off";
+    if (dot) dot.className = "mdot " + (this.capturing ? "on" : "");
+    if (lab) lab.textContent = !this.micActive ? "mic lost" : this.capturing ? "mic live" : "mic off";
   },
 
   // Decode one 1024-sample block of microphone input. Shared by the worklet
   // and the ScriptProcessor fallback.
   _decodeBlock(samples) {
     if (!this.capturing) return null;
+    this.lastBlockAt = performance.now();
+    this.blocks++;
     const res = this.gg.decode(this.inst, this.bytesForDecode(samples));
     if (!res || !res.length) return null;
     try {
       const text = new TextDecoder("utf-8").decode(res);
+      this.decodes++;
       if (this.onText) this.onText(text);
       return text;
     } catch (_) {
@@ -109,12 +146,16 @@ const GG = {
   },
 
   async startMic() {
+    if (this.micActive) return;
     const constraints = { audio: { echoCancellation: false, autoGainControl: false, noiseSuppression: false } };
     const stream = await navigator.mediaDevices.getUserMedia(constraints);
     this.mediaStream = this.ctx.createMediaStreamSource(stream);
     this.mediaStream.connect(this.micAn); // tap only — never routed to speakers
     this.silence = this.ctx.createGain(); this.silence.gain.value = 0;
     this.silence.connect(this.ctx.destination); // worklet needs a sink; muted
+    this.micActive = true;
+    this.lastBlockAt = performance.now();
+    this._watchTrack(stream);
 
     // AudioWorklet over ScriptProcessor: a dropped block costs the whole burst
     // (measured: skip 1 block in 8 and no protocol decodes), and ScriptProcessor
@@ -130,6 +171,38 @@ const GG = {
     }
     this._startScriptProcessor();
     this.setCapture(true);
+  },
+
+  // A revoked permission or unplugged device ends the track; without this the
+  // page looks alive while no blocks arrive and every burst is missed.
+  _watchTrack(stream) {
+    const track = stream.getAudioTracks()[0];
+    if (!track) return;
+    this._micTrack = track;
+    track.addEventListener("ended", () => {
+      this.micActive = false;
+      this.capturing = false;
+      this.log("microphone track ended");
+      if (this.onMicLost) this.onMicLost("track ended");
+    });
+  },
+
+  async restartMic() {
+    if (this.micActive) return true;
+    // Tear down the dead graph before rebuilding it; a half-connected worklet
+    // would keep posting blocks and hide the failure.
+    try { if (this.recorder) this.recorder.disconnect(); } catch (_) {}
+    try { if (this.mediaStream) this.mediaStream.disconnect(); } catch (_) {}
+    try { if (this._micTrack) this._micTrack.stop(); } catch (_) {}
+    this.recorder = null; this.mediaStream = null; this._micTrack = null;
+    try {
+      await this.startMic();
+      if (this.onMicBack) this.onMicBack();
+      return true;
+    } catch (e) {
+      this.log("microphone restart failed:", e && e.message);
+      return false;
+    }
   },
 
   async _startWorklet() {
@@ -192,8 +265,13 @@ registerProcessor("saphir-capture", SaphirCapture);`;
   },
   // RMS of the live mic signal (0..1). Lets the UI tell "the mic hears nothing"
   // apart from "the mic hears sound that ggwave cannot decode".
+  micHealthy() {
+    return this.micActive && this.capturing &&
+      performance.now() - this.lastBlockAt < 2000;
+  },
+
   micLevel() {
-    if (!this.micAn) return 0;
+    if (!this.micAn || !this.micActive) return 0;
     const buf = new Uint8Array(this.micAn.fftSize);
     this.micAn.getByteTimeDomainData(buf);
     let sum = 0;
